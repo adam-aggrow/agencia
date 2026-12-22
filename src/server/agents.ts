@@ -3,15 +3,7 @@ import { readdir, readFile, readlink, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
-import type { Agent, AgentStatus } from '../shared/messages.ts';
-
-const tools = {
-  claude: 'Claude Code',
-  codex: 'Codex',
-  grok: 'Grok Build',
-  agy: 'Antigravity',
-  opencode: 'OpenCode',
-} as const;
+import { tools, type Agent, type AgentStatus, type Tool } from '../shared/messages.ts';
 
 interface Process {
   pid: number;
@@ -116,11 +108,13 @@ async function paneDetails(tool: string, folder: string, pane: Pane, command: ty
 
 async function findPanes(command: typeof tmux, device: (path: string) => Promise<number>) {
   const output = await command('list-panes', '-a', '-F',
-    '#{m:agencia-*,#{session_name}}\t#{session_id}\t#{window_id}\t#{pane_id}\t#{pane_tty}\t#{session_name}');
+    '#{session_id}\t#{window_id}\t#{pane_id}\t#{pane_tty}\t#{session_name}');
   const panes = new Map<number, { pane: Pane; sessionName?: string }>();
   for (const line of output.split('\n')) {
-    const [linked, session, window, pane, path, name] = line.split('\t');
-    if (linked !== '0' || !/^\$\d+$/.test(session) || !/^@\d+$/.test(window) ||
+    const [session, window, pane, path, ...nameParts] = line.split('\t');
+    const name = nameParts.join('\t');
+    if (/^agencia-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(name) ||
+      !/^\$\d+$/.test(session) || !/^@\d+$/.test(window) ||
       !/^%\d+$/.test(pane) || !path?.startsWith('/dev/')) continue;
     const tty = await device(path).catch(() => 0);
     if (tty && !panes.has(tty)) {
@@ -169,7 +163,7 @@ export function createAgentScanner({
       const cwd = await readlink(join(proc, String(process.pid), 'cwd')).catch(() => '/');
       const folder = basename(cwd) || cwd;
       const { pane, sessionName } = panes.get(process.tty) ?? {};
-      const tool = process.name as keyof typeof tools;
+      const tool = process.name as Tool;
       const id = `${process.pid}-${process.start}`;
       let details: StatusDetails = { status: 'running' };
       if (tool === 'claude') {

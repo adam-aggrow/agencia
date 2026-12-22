@@ -1,0 +1,148 @@
+import { execFile } from 'node:child_process';
+import { readdir, stat } from 'node:fs/promises';
+import type { IncomingMessage } from 'node:http';
+import { homedir } from 'node:os';
+import { basename, isAbsolute, join, sep } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import { tools, type FolderGroup, type StartedSession } from '../shared/messages.ts';
+import { runTmux } from './agents.ts';
+
+// Leave room for a Linux path and its JSON escaping, without buffering an arbitrary request.
+const maxBody = 32 * 1024;
+// A cold start can take several seconds.
+const startTimeout = 10_000;
+// Check the screen and the latest agent scan promptly without a tight tmux loop.
+const pollInterval = 200;
+// Keep enough screen lines to identify a startup error.
+const errorLines = 6;
+
+const exec = promisify(execFile);
+const systemdScope = ['systemd-run', '--user', '--scope', '--quiet', '--collect'];
+
+async function isFolder(path: string) {
+  return (await stat(path).catch(() => undefined))?.isDirectory() ?? false;
+}
+
+export async function listFolders(find: string, home = homedir()): Promise<FolderGroup[]> {
+  if (find === '~') return await isFolder(home) ? [{ heading: '~', folders: [{ name: '~', path: home }] }] : [];
+
+  const pathSearch = find.startsWith('/') || find.startsWith('~/');
+  const slash = find.lastIndexOf('/');
+  const search = (pathSearch ? find.slice(slash + 1) : find).toLowerCase();
+  const directory = find.slice(0, slash) || sep;
+  const directories = pathSearch
+    ? [directory.startsWith('~') ? home + directory.slice(1) : directory]
+    : [join(home, 'Projects'), join(home, 'Workspaces')];
+
+  const groups = await Promise.all(directories.map(async path => {
+    const entries = await readdir(path, { withFileTypes: true }).catch(() => []);
+    const matches = await Promise.all(entries.map(async entry => {
+      const name = entry.name;
+      if (name.startsWith('.') && !search.startsWith('.')) return;
+      const lower = name.toLowerCase();
+      if (!(pathSearch ? lower.startsWith(search) : lower.includes(search))) return;
+      // Keep typed components intact so the filesystem resolves links followed by "..".
+      const fullPath = path.endsWith(sep) ? path + name : path + sep + name;
+      if (entry.isDirectory() || (entry.isSymbolicLink() && await isFolder(fullPath))) {
+        return { name, path: fullPath };
+      }
+    }));
+    const heading = path === home ? '~' : path.startsWith(home + sep) ? '~' + path.slice(home.length) : path;
+    const folders = matches.filter(folder => folder !== undefined)
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'accent' }));
+    return { heading, folders };
+  }));
+  return groups.filter(group => group.folders.length);
+}
+
+export class SessionError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function readStartRequest(request: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > maxBody) throw new SessionError('The session request is too large.', 413);
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw new SessionError('Send a folder and agent as JSON.', 400);
+  }
+}
+
+function tmuxArgument(value: string) {
+  // tmux expands formats in -s and -c and treats a trailing semicolon as a command separator.
+  return value.replaceAll('#', '##').replace(/;$/, '\\;');
+}
+
+export function createSessionStarter(findAgent: (pane: string, session: string) => string | undefined, {
+  env = process.env,
+  scope = systemdScope,
+} = {}) {
+  const environment = { ...env };
+  delete environment.TMUX;
+  delete environment.TMUX_PANE;
+
+  return async function startSession(request: IncomingMessage): Promise<StartedSession> {
+    const input = await readStartRequest(request);
+    const { folder, tool } = (input ?? {}) as { folder?: unknown; tool?: unknown };
+    if (typeof tool !== 'string' || !Object.hasOwn(tools, tool)) {
+      throw new SessionError('Choose an agent from the list.', 400);
+    }
+    if (typeof folder !== 'string' || !isAbsolute(folder) || !await isFolder(folder)) {
+      throw new SessionError('That folder is unavailable. Choose another folder.', 400);
+    }
+
+    const base = (basename(folder) || sep).replace(/[.:]/g, '_');
+    // The tool is a key in the shared list. User-supplied names and paths stay in tmux arguments.
+    const script = `${tool}; code=$?; case $code in 0 | 130) ;; *) read -rp "Stopped with error $code. Press Enter to close. " ;; esac`;
+    // Try the unsuffixed name first. tmux makes the duplicate check and creation atomic.
+    for (let number = 1; ; number++) {
+      const name = number === 1 ? base : `${base}-${number}`;
+      const command = [...scope, 'tmux', '-u', 'new-session', '-d', '-P', '-F', '#{pane_id} #{session_id}',
+        '-s', tmuxArgument(name), '-c', tmuxArgument(folder), '--', 'bash', '-ic', script,
+        // Keep the output of even a fast exit until the startup check has read the pane.
+        ';', 'set-option', '-p', 'remain-on-exit', 'on'];
+      const [program, ...args] = command;
+      let output: string;
+      try {
+        output = (await exec(program, args, { env: environment })).stdout.trim();
+      } catch (error) {
+        const detail = (error as { stderr?: string }).stderr?.trim();
+        if (detail?.startsWith('duplicate session:')) continue;
+        throw new SessionError(detail || 'Could not start tmux.', 500);
+      }
+
+      const ids = /^(%\d+) (\$\d+)$/.exec(output);
+      if (!ids) throw new SessionError('Tmux did not return the new session.', 500);
+      const [, pane, session] = ids;
+      const deadline = performance.now() + startTimeout;
+      do {
+        const state = await runTmux(['display-message', '-p', '-t', pane, '#{session_id} #{pane_dead}'], environment);
+        if (state.trim() !== `${session} 0`) break;
+        const id = findAgent(pane, session);
+        if (id) {
+          await runTmux(['set-option', '-pu', '-t', pane, 'remain-on-exit'], environment);
+          return { id };
+        }
+        await setTimeout(pollInterval);
+      } while (performance.now() < deadline);
+
+      // The dead-pane banner can scroll earlier output above the screen.
+      const screen = await runTmux(['capture-pane', '-p', '-J', '-S', `-${errorLines}`, '-t', pane], environment);
+      await runTmux(['kill-session', '-t', session], environment);
+      const lines = screen.split('\n').map(line => line.trimEnd()).filter(line => line.trim()).slice(-errorLines);
+      throw new SessionError(['The agent did not start.', ...lines].join('\n'), 500);
+    }
+  };
+}

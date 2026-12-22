@@ -1,4 +1,5 @@
 import type { Agent, AgentList } from '../shared/messages.ts';
+import { makeNewSession } from './new-session.ts';
 import { makeTerminal, retryDelay, socketUrl } from './terminal.ts';
 
 function element<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -6,6 +7,8 @@ function element<T extends HTMLElement = HTMLElement>(id: string): T {
 }
 
 const app = element('app');
+const main = element('main');
+const add = element<HTMLButtonElement>('add');
 const list = element('list');
 const head = element('head');
 const title = element('title');
@@ -30,6 +33,12 @@ let lastSelected: Agent | undefined;
 let terminal: ReturnType<typeof makeTerminal> | undefined;
 let listSocket: WebSocket | undefined;
 let listRetry: number | undefined;
+let readyAgent: string | undefined;
+const openNewSession = makeNewSession(phone, id => {
+  if (location.hash !== '#new') return;
+  readyAgent = id;
+  openStartedAgent();
+});
 
 function text(node: Element, value: string) {
   if (node.textContent !== value) node.textContent = value;
@@ -50,7 +59,14 @@ function updateAges() {
 }
 
 function select(id: string | undefined) {
-  if (id !== selected) lastSelected = undefined;
+  const creating = id === 'new';
+  if (!creating) readyAgent = undefined;
+  if (id !== selected) {
+    lastSelected = undefined;
+    main.setAttribute('aria-label', creating ? 'New session' : 'Agent terminal');
+    if (creating) add.setAttribute('aria-current', 'true');
+    else add.removeAttribute('aria-current');
+  }
   selected = id;
   app.dataset.open = String(Boolean(selected));
   const agent = agents.find(agent => agent.id === id);
@@ -64,12 +80,12 @@ function select(id: string | undefined) {
 
   const shown = agent ?? lastSelected;
   head.hidden = !id;
-  text(title, shown?.name ?? 'Agencia');
+  text(title, creating ? 'New session' : shown?.name ?? 'Agencia');
   text(where, shown ? `${shown.tool} · ${shown.detail}` : '');
   frame.hidden = keys.hidden = !agent?.live;
   listEmpty.hidden = !loaded || agents.length > 0;
 
-  note.hidden = !loaded || Boolean(agent?.live) || (!id && agents.length > 0);
+  note.hidden = creating || !loaded || Boolean(agent?.live) || (!id && agents.length > 0);
   outsideTip.hidden = !agent || agent.live;
   if (!note.hidden) {
     if (agent) {
@@ -81,24 +97,38 @@ function select(id: string | undefined) {
       text(noteDetail, '');
     } else {
       text(noteTitle, 'No agents running');
-      text(noteDetail, 'Start one in a terminal and it will appear here.');
+      text(noteDetail, 'Press + to start one, or start one in a terminal.');
     }
     noteDetail.hidden = !noteDetail.textContent;
   }
 
   if (agent?.live && !terminal) terminal = makeTerminal(element('terminal'), keys, element('ctrl'), banner, phone);
   terminal?.select(agent?.live ? agent.id : undefined);
+  openNewSession(creating);
 }
 
 function selectFromAddress() {
+  if (location.hash === '#new') {
+    select('new');
+    return;
+  }
   const id = /^#(\d+-\d+)$/.exec(location.hash)?.[1];
-  if (!phone.matches && !id && agents.length) {
+  if (!phone.matches && !id && !history.state?.showList && agents.length) {
     const first = agents[0].id;
     history.replaceState(null, '', `#${first}`);
     select(first);
   } else {
     select(id);
   }
+}
+
+function openStartedAgent() {
+  const id = readyAgent;
+  if (!id || location.hash !== '#new' || !agents.some(agent => agent.id === id && agent.live)) return false;
+  history.replaceState(history.state, '', `#${id}`);
+  select(id);
+  if (!phone.matches) terminal?.focus();
+  return true;
 }
 
 function updateList(snapshot: AgentList) {
@@ -121,7 +151,10 @@ function updateList(snapshot: AgentList) {
       row = rowTemplate.content.firstElementChild!.cloneNode(true) as HTMLLIElement;
       const button = row.firstElementChild as HTMLButtonElement;
       button.addEventListener('click', () => {
-        if (selected !== agent.id) history.pushState({ fromList: !selected }, '', `#${agent.id}`);
+        if (selected !== agent.id) {
+          if (!selected) history.replaceState({ showList: true }, '');
+          history.pushState({ fromList: !selected }, '', `#${agent.id}`);
+        }
         select(agent.id);
         if (!phone.matches && !frame.hidden) terminal?.focus();
       });
@@ -146,6 +179,7 @@ function updateList(snapshot: AgentList) {
     active.focus({ preventScroll: true });
   }
   updateAges();
+  if (openStartedAgent()) return;
   if (firstList || (!selected && !phone.matches)) selectFromAddress();
   else select(selected);
 }
@@ -161,19 +195,35 @@ function connectList() {
   };
 }
 
+add.addEventListener('click', () => {
+  if (selected === 'new') return;
+  const position = { fromList: true };
+  if (history.state?.fromList) history.replaceState(position, '', '#new');
+  else {
+    history.replaceState({ showList: true }, '', location.pathname + location.search);
+    history.pushState(position, '', '#new');
+  }
+  select('new');
+});
+
+function focusList(previous: string | undefined) {
+  if (previous === 'new') add.focus();
+  else if (previous) rows.get(previous)?.querySelector('button')?.focus();
+}
+
 element('back').addEventListener('click', () => {
   if (history.state?.fromList) history.back();
   else {
-    history.replaceState(null, '', location.pathname + location.search);
+    history.replaceState({ showList: true }, '', location.pathname + location.search);
     const previous = selected;
     select(undefined);
-    if (previous) rows.get(previous)?.querySelector('button')?.focus();
+    focusList(previous);
   }
 });
 window.addEventListener('hashchange', () => {
   const previous = selected;
   selectFromAddress();
-  if (phone.matches && previous && !selected) rows.get(previous)?.querySelector('button')?.focus();
+  if (!selected) focusList(previous);
 });
 phone.addEventListener('change', selectFromAddress);
 

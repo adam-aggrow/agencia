@@ -21,7 +21,7 @@ export async function until(check: () => unknown | Promise<unknown>, description
   assert.fail(description);
 }
 
-export async function tmuxFixture(t: TestContext) {
+export async function tmuxFixture(t: TestContext, { cold = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'agencia-tmux-'));
   const bin = join(root, 'bin');
   await mkdir(bin);
@@ -30,8 +30,9 @@ export async function tmuxFixture(t: TestContext) {
     PATH: `${bin}:/usr/bin:/bin`, SHELL: '/bin/bash', TERM: 'xterm-256color',
     AGENCIA_TEST_LOG: join(root, 'agent.log'),
   };
-  const server = spawn('tmux', ['-D', '-f', '/dev/null'], { env, stdio: 'ignore' });
-  const serverExit = once(server, 'exit');
+  const server = cold ? undefined : spawn('tmux', ['-D', '-f', '/dev/null'], { env, stdio: 'ignore' });
+  const serverExit = server && once(server, 'exit');
+  const command = async (...args: string[]) => (await exec('tmux', ['-N', ...args], { env })).stdout.trim();
   const clients = new Map<IPty, Promise<void>>();
 
   t.after(async () => {
@@ -39,8 +40,18 @@ export async function tmuxFixture(t: TestContext) {
       client.kill();
       await exited;
     }
-    server.kill();
-    await serverExit;
+    if (server) {
+      server.kill();
+      await serverExit;
+    } else {
+      // This socket belongs to the fixture, even when new-session created the server itself.
+      const pid = await command('display-message', '-p', '#{pid}').catch(() => '');
+      if (/^\d+$/.test(pid)) {
+        process.kill(Number(pid), 'SIGTERM');
+        await until(async () => !await command('display-message', '-p', '#{pid}').catch(() => ''),
+          'Isolated tmux did not stop.');
+      }
+    }
     await rm(root, { recursive: true, force: true });
   });
 
@@ -57,8 +68,7 @@ export async function tmuxFixture(t: TestContext) {
     return { client, exited, output: () => output };
   }
 
-  const command = async (...args: string[]) => (await exec('tmux', ['-N', ...args], { env })).stdout.trim();
-  await until(async () => {
+  if (!cold) await until(async () => {
     try {
       return Boolean(await command('show-options', '-sv', 'exit-empty'));
     } catch {

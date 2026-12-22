@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { AgentList } from '../shared/messages.ts';
 import { createAgentScanner, type AgentRecord } from './agents.ts';
+import { createSessionStarter, listFolders, SessionError } from './sessions.ts';
 import { connectTerminal, validSize } from './terminal.ts';
 
 // This port sits beside Workbench's two ports, 8765 and 8766.
@@ -91,12 +92,14 @@ export async function startAgencia({
   getTailnet = readTailnet,
   bind = listen,
   attach = connectTerminal,
+  sessions,
   assets,
 }: {
   scan?: () => Promise<AgentRecord[]>;
   getTailnet?: typeof readTailnet;
   bind?: typeof listen;
   attach?: typeof connectTerminal;
+  sessions?: Parameters<typeof createSessionStarter>[1] & { home?: string };
   assets: Map<string, Asset>;
 }) {
   let agents = new Map<string, AgentRecord>();
@@ -108,6 +111,11 @@ export async function startAgencia({
   const viewers = new Map<WebSocket, { sent?: string; sending: boolean }>();
   const terminals = new Map<WebSocket, { id: string; pane: string }>();
   const awaitingPong = new Set<WebSocket>();
+  const startSession = createSessionStarter((pane, session) => {
+    for (const record of agents.values()) {
+      if (record.pane?.pane === pane && record.pane.session === session) return record.agent.id;
+    }
+  }, sessions);
 
   function sendList(socket: WebSocket) {
     const viewer = viewers.get(socket);
@@ -148,15 +156,46 @@ export async function startAgencia({
       .some(allowed => allowed?.toLowerCase() === name);
   }
 
+  function sameOrigin(host: string, origin: string | undefined) {
+    return origin?.toLowerCase() === `http://${host.toLowerCase()}`;
+  }
+
   function httpServer() {
     const sockets = new Set<WebSocket>();
-    const server = createServer((request, response) => {
+    const server = createServer(async (request, response) => {
       const host = request.headers.host;
       if (!host || !allowedHost(host)) {
         response.writeHead(403).end();
         return;
       }
-      const asset = assets.get(request.url?.split('?')[0] ?? '');
+      const [path, query] = (request.url ?? '/').split('?', 2);
+      const json = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
+      if (request.method === 'GET' && path === '/folders') {
+        const find = new URLSearchParams(query).get('find') ?? '';
+        const groups = await listFolders(find, sessions?.home);
+        response.writeHead(200, json).end(JSON.stringify(groups));
+        return;
+      }
+      if (request.method === 'POST' && path === '/sessions') {
+        if (stopped || !sameOrigin(host, request.headers.origin)) {
+          response.writeHead(403).end();
+          return;
+        }
+        try {
+          const started = await startSession(request);
+          response.writeHead(201, json).end(JSON.stringify(started));
+        } catch (error) {
+          const status = error instanceof SessionError ? error.status : 500;
+          const message = error instanceof SessionError ? error.message : 'Could not start the session.';
+          if (status === 413) {
+            response.setHeader('Connection', 'close');
+            request.resume();
+          }
+          response.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' }).end(message);
+        }
+        return;
+      }
+      const asset = assets.get(path);
       if (!asset || (request.method !== 'GET' && request.method !== 'HEAD')) {
         response.writeHead(404).end();
         return;
@@ -170,7 +209,7 @@ export async function startAgencia({
     });
     server.on('upgrade', (request, socket, head) => {
       const { host, origin } = request.headers;
-      if (stopped || !host || !allowedHost(host) || origin?.toLowerCase() !== `http://${host.toLowerCase()}`) {
+      if (stopped || !host || !allowedHost(host) || !sameOrigin(host, origin)) {
         socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
         return;
       }

@@ -12,9 +12,10 @@ export function socketUrl(path: string) {
 export function makeTerminal(host: HTMLElement, keys: HTMLElement, ctrl: HTMLElement, banner: HTMLElement, phone: MediaQueryList) {
   const terminal = new Terminal({
     fontFamily: '"IBM Plex Mono", "DejaVu Sans Mono", monospace',
-    // Match the mockup's terminal type and line spacing at both widths.
+    // Match the mockup's terminal type at both widths.
     fontSize: phone.matches ? 12 : 13,
-    lineHeight: 1.5,
+    // 1 is the font's own spacing, so lines and block graphics join up.
+    lineHeight: 1,
     screenReaderMode: true,
     theme: {
       background: '#141517', foreground: '#D9DBDE', cursor: '#D9DBDE',

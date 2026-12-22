@@ -34,9 +34,12 @@ export interface AgentRecord {
 
 const exec = promisify(execFile);
 
-async function tmux(...args: string[]): Promise<string> {
-  return (await exec('tmux', ['-N', ...args]).catch(() => undefined))?.stdout ?? '';
+export async function runTmux(args: string[], env = process.env): Promise<string> {
+  // -u: without a UTF-8 locale, as in a service started early, tmux turns tabs and symbols into underscores.
+  return (await exec('tmux', ['-u', '-N', ...args], { env }).catch(() => undefined))?.stdout ?? '';
 }
+
+const tmux = (...args: string[]) => runTmux(args);
 
 function parseStat(pid: number, line: string): Process | undefined {
   // Linux puts comm in parentheses. It can itself contain spaces and closing parentheses.

@@ -20,7 +20,8 @@ export function openTerminal(pane: Pane, size: TerminalSize, environment = proce
   delete env.TMUX;
   delete env.TMUX_PANE;
   return spawn('tmux', [
-    '-N', 'new-session', '-E', '-f', 'active-pane', '-t', pane.session, '-s', session,
+    // -u: draw symbols even when the service has no UTF-8 locale.
+    '-u', '-N', 'new-session', '-E', '-f', 'active-pane', '-t', pane.session, '-s', session,
     ';', 'set-option', '-t', session, 'destroy-unattached', 'on',
     ';', 'set-option', '-t', session, 'status', 'off',
     // tmux translates wheel gestures into scrolling within this client.

@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import WebSocket from 'ws';
+import { runTmux } from '../src/server/agents.ts';
 import { startAgencia } from '../src/server/main.ts';
 import { connectTerminal, openTerminal } from '../src/server/terminal.ts';
 import { tmuxFixture, until } from './tmux-fixture.ts';
@@ -10,7 +11,7 @@ import { tmuxFixture, until } from './tmux-fixture.ts';
 test('the linked client shows and types into the selected pane and leaves the desktop alone', async t => {
   const { command, env, root, client } = await tmuxFixture(t);
   await command('new-session', '-ds', 'desktop', '-n', 'agent', 'bash', '-c',
-    'printf "fake agent ready\\n"; while IFS= read -r input; do printf "agent read: %s\\n" "$input"; done');
+    'printf "✳ fake agent ready\\n"; while IFS= read -r input; do printf "agent read: %s\\n" "$input"; done');
   const [session, window, pane, agentPid] = (await command('display-message', '-p', '-t', 'desktop:agent',
     '#{session_id} #{window_id} #{pane_id} #{pane_pid}')).split(' ');
   await command('split-window', '-h', '-t', 'desktop:agent', 'bash', '-c', 'read -r');
@@ -40,7 +41,7 @@ test('the linked client shows and types into the selected pane and leaves the de
   let output = '';
   phone.on('message', data => { output += data.toString(); });
   await once(phone, 'open');
-  await until(() => output.includes('fake agent ready'), 'Agent output did not reach the linked client.');
+  await until(() => output.includes('✳ fake agent ready'), 'Agent output did not reach the linked client.');
   phone.send(JSON.stringify({ type: 'input', data: 'test input\r' }));
   await until(() => output.includes('agent read: test input'), 'Input did not reach the selected pane.');
   assert.equal(await command('display-message', '-p', '-t', 'desktop:', '#{window_name}'), 'other');
@@ -79,4 +80,11 @@ test('typing on the desktop restores the shared window to its size', async t => 
   await until(() => desktop.output().includes('read: take back size'), 'Desktop typing did not reach the fake agent.');
   phone.client.kill();
   await phone.exited;
+});
+
+test('tabs and symbols survive without a UTF-8 locale', async t => {
+  const { command, env } = await tmuxFixture(t);
+  await command('new-session', '-ds', 'agent', 'bash', '-c', 'printf "\\033]2;⚑ 1 needs you · Antigravity CLI\\007"; read -r');
+  const read = () => runTmux(['list-panes', '-a', '-F', '#{session_name}\t#{pane_title}'], env);
+  await until(async () => (await read()) === 'agent\t⚑ 1 needs you · Antigravity CLI\n', 'tmux changed the tabs or symbols.');
 });

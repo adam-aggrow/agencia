@@ -116,14 +116,17 @@ async function paneDetails(tool: string, folder: string, pane: Pane, command: ty
 
 async function findPanes(command: typeof tmux, device: (path: string) => Promise<number>) {
   const output = await command('list-panes', '-a', '-F',
-    '#{m:agencia-*,#{session_name}}\t#{session_id}\t#{window_id}\t#{pane_id}\t#{pane_tty}');
-  const panes = new Map<number, Pane>();
+    '#{m:agencia-*,#{session_name}}\t#{session_id}\t#{window_id}\t#{pane_id}\t#{pane_tty}\t#{session_name}');
+  const panes = new Map<number, { pane: Pane; sessionName?: string }>();
   for (const line of output.split('\n')) {
-    const [linked, session, window, pane, path] = line.split('\t');
+    const [linked, session, window, pane, path, name] = line.split('\t');
     if (linked !== '0' || !/^\$\d+$/.test(session) || !/^@\d+$/.test(window) ||
       !/^%\d+$/.test(pane) || !path?.startsWith('/dev/')) continue;
     const tty = await device(path).catch(() => 0);
-    if (tty && !panes.has(tty)) panes.set(tty, { session, window, pane });
+    if (tty && !panes.has(tty)) {
+      // tmux numbers a session that nobody named.
+      panes.set(tty, { pane: { session, window, pane }, sessionName: /^\d+$/.test(name) ? undefined : name });
+    }
   }
   return panes;
 }
@@ -165,7 +168,7 @@ export function createAgentScanner({
     const found = await Promise.all(Array.from(byTerminal.values(), async process => {
       const cwd = await readlink(join(proc, String(process.pid), 'cwd')).catch(() => '/');
       const folder = basename(cwd) || cwd;
-      const pane = panes.get(process.tty);
+      const { pane, sessionName } = panes.get(process.tty) ?? {};
       const tool = process.name as keyof typeof tools;
       const id = `${process.pid}-${process.start}`;
       let details: StatusDetails = { status: 'running' };
@@ -178,8 +181,9 @@ export function createAgentScanner({
           details.statusSince = before.status === details.status ? before.statusSince : observedAt;
         }
       }
+      const title = details.name || folder;
       const agent: Agent = {
-        id, tool: tools[tool], name: details.name || folder, folder,
+        id, tool: tools[tool], name: sessionName || title, detail: sessionName ? title : folder,
         status: details.status, statusSince: details.statusSince, live: Boolean(pane),
       };
       return { agent, pane };

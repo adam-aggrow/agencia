@@ -76,7 +76,7 @@ test('HTTP and WebSocket access checks use only the allowed hosts and same origi
   const client = new WebSocket(`ws+unix://${path}:/agents`, { headers: { Host: host }, origin: `http://${host}` });
   const [snapshot] = await once(client, 'message');
   assert.deepEqual(JSON.parse(snapshot.toString()), { agents: [], needsCount: 0 });
-  const agent = { id: '42-100', tool: 'Claude Code', name: 'Fake agent', folder: 'test', status: 'needs', live: false } as const;
+  const agent = { id: '42-100', tool: 'Claude Code', name: 'Fake agent', detail: 'test', status: 'needs', live: false } as const;
   records = [{ agent }];
   const [updated] = await once(client, 'message', { signal: AbortSignal.timeout(3_000) });
   assert.deepEqual(JSON.parse(updated.toString()), { agents: [agent], needsCount: 1 });

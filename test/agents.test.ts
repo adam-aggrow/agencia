@@ -66,8 +66,8 @@ test('discovers each tool by controlling terminal and keeps the outer agent', as
   await f.process(55, 'codex', 0, 14, 'background', 42, 'exec\0');
   await f.process(56, 'codex', 7, 15, 'server', 1, 'app-server\0');
   await f.process(57, 'codex', 8, 16, 'background', 1, 'exec\0');
-  f.panes.push('1\t$99\t@1\t%1\t/dev/pts/1');
-  for (const tty of [1, 2, 3, 4, 5]) f.panes.push(`0\t$${tty}\t@${tty}\t%${tty}\t/dev/pts/${tty}`);
+  f.panes.push('1\t$99\t@1\t%1\t/dev/pts/1\t0');
+  for (const tty of [1, 2, 3, 4, 5]) f.panes.push(`0\t$${tty}\t@${tty}\t%${tty}\t/dev/pts/${tty}\t0`);
   const records = await f.scan();
   assert.deepEqual(records.map(({ agent }) => [agent.id, agent.tool, agent.live]), [
     ['42-8', 'Claude Code', true], ['50-9', 'Codex', true], ['51-10', 'Grok Build', true],
@@ -116,7 +116,7 @@ test('Codex titles, priorities and first observed status age', async t => {
   const f = await fixture(t);
   await f.process(20, 'grok', 1, 7, 'showcraft');
   await f.process(42, 'codex', 2, 8, 'codex');
-  f.panes.push('0\t$2\t@2\t%2\t/dev/pts/2');
+  f.panes.push('0\t$2\t@2\t%2\t/dev/pts/2\t0');
   f.titles.set('%2', '⠧ Approve creating probe2.txt | codex');
   let [, { agent }] = await f.scan();
   assert.equal(agent.name, 'Approve creating probe2.txt');
@@ -156,7 +156,7 @@ test('Antigravity resolves the title before looking at the last non-empty line',
   const f = await fixture(t);
   await f.process(42, 'agy', 1, 8, 'infer-pool');
   await f.process(43, 'opencode', 2, 9, 'agencia');
-  f.panes.push('0\t$1\t@1\t%1\t/dev/pts/1');
+  f.panes.push('0\t$1\t@1\t%1\t/dev/pts/1\t0');
   f.titles.set('%1', '⚑ 1 needs you · Antigravity CLI · Create Probe.txt Shell Command');
   f.screens.set('%1', '? for shortcuts');
   const [pending, unknown] = (await f.scan()).map(record => record.agent);
@@ -173,4 +173,22 @@ test('Antigravity resolves the title before looking at the last non-empty line',
     f.screens.set('%1', `esc to cancel\n${line}\n   \n\n`);
     assert.equal((await f.scan())[0].agent.status, expected);
   }
+});
+
+test('a named tmux session gives the title, and an unnamed one keeps the agent title', async t => {
+  const f = await fixture(t);
+  await f.process(42, 'claude', 1, 8, 'workbench');
+  await f.process(43, 'claude', 2, 9, 'workbench');
+  await f.process(44, 'grok', 3, 10, 'showcraft');
+  await f.process(45, 'claude', 4, 11, 'engram');
+  for (const pid of [42, 43, 45]) await f.claude(pid, JSON.stringify({ status: 'idle', name: 'Agent task' }));
+  f.panes.push('1\t$9\t@1\t%1\t/dev/pts/1\tagencia-linked');
+  ['river-notes', '7', 'games'].forEach((name, index) => {
+    const id = index + 1;
+    f.panes.push(`0\t$${id}\t@${id}\t%${id}\t/dev/pts/${id}\t${name}`);
+  });
+  assert.deepEqual((await f.scan()).map(({ agent }) => [agent.name, agent.detail]), [
+    ['river-notes', 'Agent task'], ['Agent task', 'workbench'],
+    ['games', 'showcraft'], ['Agent task', 'engram'],
+  ]);
 });

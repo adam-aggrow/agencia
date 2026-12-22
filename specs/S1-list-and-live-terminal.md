@@ -60,6 +60,7 @@ The server works these out; the page only shows them.
 - Check "needs you" first.
 - When the status can't be told, it's **Running**, drawn with the idle mark. Never guess.
 - When there's no name, use the folder's name.
+- A named tmux session's name is the title, with the name above on the smaller line. Otherwise the name above is the title, with the folder on the smaller line. tmux gives unnamed sessions a number.
 - A file that's missing, half-written or has an unknown status gives Running, not an error.
 - The age is the time since the status changed. Claude's file gives it (`statusUpdatedAt`). For the rest, count from the first change the server sees, and show no age before that.
 - Order: "Needs you" first, then the rest. Within each, oldest agent first, so rows don't jump around.

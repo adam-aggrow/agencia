@@ -65,7 +65,7 @@ function select(id: string | undefined) {
   const shown = agent ?? lastSelected;
   head.hidden = !id;
   text(title, shown?.name ?? 'Agencia');
-  text(where, shown ? `${shown.tool} in ${shown.folder}` : '');
+  text(where, shown ? `${shown.tool} · ${shown.detail}` : '');
   frame.hidden = keys.hidden = !agent?.live;
   listEmpty.hidden = !loaded || agents.length > 0;
 
@@ -140,7 +140,7 @@ function updateList(snapshot: AgentList) {
     status.classList.toggle('ask', agent.status === 'needs');
     text(status, statusLabels[agent.status]);
     text(row.querySelector('.name')!, agent.name);
-    text(row.querySelector('.location')!, ` · ${agent.tool} · ${agent.folder}`);
+    text(row.querySelector('.location')!, ` · ${agent.tool} · ${agent.detail}`);
   }
   if (active instanceof HTMLElement && list.contains(active) && document.activeElement !== active) {
     active.focus({ preventScroll: true });

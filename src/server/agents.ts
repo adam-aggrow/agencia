@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { readdir, readFile, readlink, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import { tools, type Agent, type AgentList, type RunningStatus, type Tool } from '../shared/messages.ts';
@@ -119,7 +119,8 @@ export async function paneDetails(tool: 'codex' | 'agy', folder: string, pane: P
     const spinner = /^[\u2800-\u28ff]+/u;
     const needs = title.includes('Action Required');
     const parts = title.replace(spinner, '').split('|').map(part => part.trim())
-      .filter(part => part && !part.includes('Action Required'));
+      // Before Codex sets a title, tmux shows the computer's name.
+      .filter(part => part && !part.includes('Action Required') && part !== hostname());
     if (parts.at(-1) === folder) parts.pop();
     return { name: parts.join(' | '), status: needs ? 'needs' : spinner.test(title) ? 'working' : 'idle' };
   }

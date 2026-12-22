@@ -88,7 +88,7 @@ export async function readStartRequest(request: IncomingMessage): Promise<StartS
   return { folder: input.folder, tool: input.tool as StartSession['tool'] };
 }
 
-const resumeFlags = { claude: '--resume', codex: 'resume', grok: '--resume', agy: '--conversation', opencode: '-s' };
+export const resumeFlags = { claude: '--resume', codex: 'resume', grok: '--resume', agy: '--conversation', opencode: '-s' };
 
 export function validConversationId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-z\d_][a-z\d_-]*$/i.test(value);

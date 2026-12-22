@@ -53,6 +53,8 @@ For an agent in Adam's tmux:
 | OpenCode | printed when it quits: `opencode -s <id>` | SIGTERM | `opencode -s <id>` |
 
    - **Codex runs its work in a shared background server.** Killing it in the middle of a task leaves the task running. So if it's working or waiting, send Escape and wait for its title to say it's idle. Then press Ctrl-C, checking each time whether it has quit: the first may only clear half-typed text. Don't send Escape when it's idle, where it means something else.
+   - **Commands Codex started keep running** after Escape. If its screen says "1 background terminal running", clear the input and send `/stop` before Ctrl-C. Never send Enter otherwise: at the trust question it means yes.
+   - **If no id is found,** use the one the agent was reopened with, from its command line.
    - **Printed ids:** keep the pane after the agent quits, as the starter does, and read its last lines with wrapped lines joined. Accept only a whole line that is the command, optionally after `Continue`, below the agent's last screen. Text in the conversation can contain old ones, so take the last.
    - Check just before stopping that the process is still the same one (its number and start time).
    - Accept an id only if it's letters, digits, `_` and `-`, and doesn't start with `-`.

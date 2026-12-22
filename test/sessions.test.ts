@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import WebSocket from 'ws';
 import { createAgentScanner, runTmux } from '../src/server/agents.ts';
@@ -280,11 +280,34 @@ done
 
   await f.command('new-session', '-d', '-s', 'idle-codex', 'codex');
   const pane = await f.command('display-message', '-p', '-t', 'idle-codex:', '#{pane_id}');
-  await until(() => list().agents.some(agent => agent.status === 'working'), 'The second Codex session did not appear.');
+  // The first session can still be in the last list, shown as working.
+  await until(() => list().agents.some(agent => agent.id !== id && agent.status === 'working'),
+    'The second Codex session did not appear.');
   await f.command('select-pane', '-t', pane, '-T', 'Idle Codex');
   await until(() => list().agents.some(agent => agent.status === 'idle'), 'The idle Codex title did not appear.');
   assert.equal((await f.action(list().agents.find(agent => agent.status === 'idle')!.id, 'unload')).status, 204);
   assert.equal(await readFile(log, 'utf8'), 'Escape\nidle\nCtrl-C\nCtrl-C\nCtrl-C\nCtrl-C\n');
+});
+
+test('Codex stops the commands it left running, and keeps the conversation it was reopened with', async t => {
+  const f = await sessionsFixture(t);
+  const list = await f.watch();
+  await writeFile(join(f.bin, 'codex'), `#!/bin/bash
+ln -s "/proc/$$" "$HOME/proc/$$"
+stty raw -echo
+printf '  1 background terminal running · /ps to view · /stop to close\\r\\n'
+while key=$(dd bs=1 count=1 status=none) && [[ -n $key ]]; do
+  printf '%s' "$key" >> "$HOME/keys"
+  [[ $key = $'\\003' ]] && exit 0
+done
+`, { mode: 0o700 });
+  await f.command('new-session', '-d', '-s', 'reopened', '-c', f.root, 'codex', 'resume', 'given_chat');
+  await until(() => list().agents[0]?.status === 'idle', 'The idle Codex session did not appear.');
+  assert.equal(list().agents[0].detail, basename(f.root));
+  const result = await f.action(list().agents[0].id, 'unload');
+  assert.equal(result.status, 204, result.body);
+  assert.equal(await readFile(join(f.root, 'keys'), 'utf8'), '\x15/stop\r\x03');
+  assert.equal(JSON.parse(await readFile(f.saved, 'utf8'))[0].conversation, 'given_chat');
 });
 
 test('a SIGTERM timeout leaves the agent running, restores its pane option and forgets the record', async t => {

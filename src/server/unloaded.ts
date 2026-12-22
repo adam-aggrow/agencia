@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { tools, type Agent, type StartedSession } from '../shared/messages.ts';
 import { displayedSession, paneDetails, readProcess, runTmux, type AgentRecord } from './agents.ts';
-import { SessionError, validConversationId, type createSessionStarter } from './sessions.ts';
+import { resumeFlags, SessionError, validConversationId, type createSessionStarter } from './sessions.ts';
 
 type Session = NonNullable<AgentRecord['session']>;
 interface SavedSession extends Session {
@@ -20,6 +20,8 @@ const stopTimeout = 10_000;
 const pollInterval = 200;
 // Allow time for Codex to handle each Ctrl-C before trying the next one.
 const interruptInterval = 1_000;
+// Codex takes text that arrives together with Enter as a paste. Send Enter separately.
+const pasteInterval = 500;
 // A quit message can scroll above the last screen, especially on a phone.
 const exitHistory = '-12';
 
@@ -76,6 +78,13 @@ export async function conversationOnDisk(tool: Session['tool'], home: string, pr
       if (validConversationId(id)) return id;
     }
   }
+}
+
+async function reopenedConversation(tool: Session['tool'], proc: string, pid: number) {
+  const args = (await readFile(join(proc, String(pid), 'cmdline'), 'utf8').catch(() => '')).split('\0');
+  const flag = args.indexOf(resumeFlags[tool]);
+  const id = flag < 0 ? undefined : args[flag + 1];
+  if (validConversationId(id)) return id;
 }
 
 export function printedConversation(tool: 'codex' | 'opencode', screen: string, before: string[]) {
@@ -197,8 +206,10 @@ export function createUnloadedSessions(
       let timedOut = false;
       try {
         const before = printed ? await Promise.all([capture(), command('capture-pane', '-apqJ', ...target)]) : [];
+        // An agent still asking whether to trust the folder doesn't report the conversation it was given.
+        const given = await reopenedConversation(tool, proc, pid);
         if (!printed) {
-          saved.conversation = await conversationOnDisk(tool, home, proc, pid, start);
+          saved.conversation = await conversationOnDisk(tool, home, proc, pid, start) ?? given;
           await changeSaved(id, saved);
           wrote = true;
         }
@@ -216,12 +227,22 @@ export function createUnloadedSessions(
         }
         let escaped = false;
         let interruptAfter = 0;
+        let closedCommands = false;
         while (performance.now() < deadline && await sameProcess()) {
           if (tool === 'codex') {
             const { status } = await paneDetails(tool, basename(session.folder), pane, command);
             const key = !escaped && (status === 'needs' || status === 'working') ? 'Escape'
               : status === 'idle' && performance.now() >= interruptAfter ? 'C-c' : undefined;
-            if (key && await sameProcess()) {
+            // Interrupting a task doesn't stop the commands it started. Codex lists them above its prompt.
+            if (key === 'C-c' && !closedCommands &&
+              /^\s*\d+ background terminals? running/m.test(await command('capture-pane', '-p', ...target))) {
+              await command('send-keys', ...target, 'C-u');
+              await command('send-keys', ...target, '-l', '/stop');
+              await setTimeout(pasteInterval);
+              await command('send-keys', ...target, 'Enter');
+              closedCommands = true;
+              interruptAfter = performance.now() + interruptInterval;
+            } else if (key && await sameProcess()) {
               await command('send-keys', ...target, key);
               requested = true;
               if (key === 'Escape') escaped = true;
@@ -238,7 +259,7 @@ export function createUnloadedSessions(
         if (printed) {
           // The process can vanish just before tmux has read its final output.
           await setTimeout(pollInterval);
-          saved.conversation = printedConversation(tool, await capture(), before);
+          saved.conversation = printedConversation(tool, await capture(), before) ?? given;
           await changeSaved(id, saved);
           wrote = true;
         }

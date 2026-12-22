@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agencia</title>
+  <link rel="stylesheet" href="/main.css">
+  <script type="module" src="/main.js"></script>
+</head>
+<body>
+  <main class="app" id="app">
+    <nav class="side" aria-label="Agents">
+      <h1>Agencia</h1>
+      <ul class="list" id="list"></ul>
+      <p class="list-empty" id="list-empty" hidden>No agents running. Start one in a terminal and it will appear here.</p>
+    </nav>
+    <section class="main" aria-label="Agent terminal">
+      <header class="head" id="head" hidden>
+        <button class="back" id="back" aria-label="All agents"></button>
+        <h1 id="title"></h1>
+        <p id="where"></p>
+      </header>
+      <p class="connection" id="connection" role="status" hidden>Connection lost. Trying again…</p>
+      <div class="term" id="term" hidden><div id="terminal"></div></div>
+      <section class="note" id="note" aria-live="polite" hidden>
+        <div>
+          <h2 id="note-title"></h2>
+          <p id="note-detail"></p>
+          <p id="outside-tip" hidden>To see it here, start it inside <code>tmux</code> next time.</p>
+        </div>
+      </section>
+      <div class="keys" id="keys" role="group" aria-label="Terminal keys" hidden>
+        <button data-key="escape">esc</button>
+        <button data-key="tab">tab</button>
+        <button id="ctrl" aria-pressed="false">ctrl</button>
+        <button data-key="up" aria-label="Up">↑</button>
+        <button data-key="down" aria-label="Down">↓</button>
+        <button data-key="enter" aria-label="Enter">⏎</button>
+      </div>
+    </section>
+  </main>
+  <template id="row">
+    <li>
+      <button class="row"><span class="mark" aria-hidden="true"></span><span class="name"></span><span class="age"></span><span class="sub"><span class="status"></span><span class="location"></span></span></button>
+    </li>
+  </template>
+</body>
+</html>

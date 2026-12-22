@@ -1,0 +1,300 @@
+import { execFile } from 'node:child_process';
+import { readdir, readFile } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import { isIPv4 } from 'node:net';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import WebSocket, { WebSocketServer } from 'ws';
+import type { AgentList } from '../shared/messages.ts';
+import { createAgentScanner, type AgentRecord } from './agents.ts';
+import { connectTerminal, validSize } from './terminal.ts';
+
+// This port sits beside Workbench's two ports, 8765 and 8766.
+const port = 8767;
+const loopback = '127.0.0.1';
+// Scan once a second so newly started agents show up promptly.
+const scanInterval = 1_000;
+// Recheck after a slow Tailscale boot, and detect links that have gone away.
+const tailnetInterval = 30_000;
+// Reap clients that have gone away without closing their WebSocket.
+const heartbeatInterval = 30_000;
+// Permit large terminal pastes while bounding the memory used by a single incoming frame.
+const maxMessageSize = 1024 * 1024;
+
+type Asset = { body: Buffer; type: string };
+interface Tailnet {
+  address: string;
+  names: string[];
+}
+
+const contentTypes = {
+  js: 'text/javascript; charset=utf-8',
+  css: 'text/css; charset=utf-8',
+  woff: 'font/woff',
+  woff2: 'font/woff2',
+} as const;
+
+export async function loadAssets(): Promise<Map<string, Asset>> {
+  const build = new URL('../../dist/', import.meta.url);
+  const assets = new Map<string, Asset>();
+  assets.set('/', {
+    body: await readFile(new URL('../web/index.html', import.meta.url)),
+    type: 'text/html; charset=utf-8',
+  });
+  for (const name of await readdir(build)) {
+    const extension = name.split('.').at(-1) ?? '';
+    if (Object.hasOwn(contentTypes, extension)) {
+      assets.set(`/${name}`, {
+        body: await readFile(new URL(name, build)),
+        type: contentTypes[extension as keyof typeof contentTypes],
+      });
+    }
+  }
+  return assets;
+}
+
+const exec = promisify(execFile);
+
+async function readTailnet(): Promise<Tailnet | undefined> {
+  try {
+    const { stdout } = await exec('tailscale', ['ip', '-4']);
+    const address = stdout.trim();
+    if (!isIPv4(address)) return;
+    const self = await exec('tailscale', ['status', '--json'])
+      .then(({ stdout }) => JSON.parse(stdout).Self).catch(() => undefined);
+    const long = typeof self?.DNSName === 'string' ? self.DNSName.replace(/\.$/, '') : '';
+    const short = long ? long.split('.')[0] : typeof self?.HostName === 'string' ? self.HostName : '';
+    return { address, names: [long, short].filter(Boolean) };
+  } catch {
+    return undefined;
+  }
+}
+
+function tailnetAddress(address: string): boolean {
+  // Tailscale IPv4 addresses are in 100.64.0.0/10. Reject anything else, including wildcards.
+  const [first, second] = address.split('.').map(Number);
+  return isIPv4(address) && first === 100 && second >= 64 && second <= 127;
+}
+
+function listen(server: Server, host: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen({ port, host }, () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+}
+
+export async function startAgencia({
+  scan = createAgentScanner(),
+  getTailnet = readTailnet,
+  bind = listen,
+  attach = connectTerminal,
+  assets,
+}: {
+  scan?: () => Promise<AgentRecord[]>;
+  getTailnet?: typeof readTailnet;
+  bind?: typeof listen;
+  attach?: typeof connectTerminal;
+  assets: Map<string, Asset>;
+}) {
+  let agents = new Map<string, AgentRecord>();
+  let list = JSON.stringify({ agents: [], needsCount: 0 } satisfies AgentList);
+  let stopped = false;
+  let tailnet: Tailnet | undefined;
+  let tailnetServer: ReturnType<typeof httpServer> | undefined;
+  const ws = new WebSocketServer({ noServer: true, maxPayload: maxMessageSize });
+  const viewers = new Map<WebSocket, { sent?: string; sending: boolean }>();
+  const terminals = new Map<WebSocket, { id: string; pane: string }>();
+  const awaitingPong = new Set<WebSocket>();
+
+  function sendList(socket: WebSocket) {
+    const viewer = viewers.get(socket);
+    if (!viewer || viewer.sending || viewer.sent === list || socket.readyState !== WebSocket.OPEN) return;
+    viewer.sending = true;
+    viewer.sent = list;
+    socket.send(list, error => {
+      viewer.sending = false;
+      if (error) socket.terminate();
+      else sendList(socket);
+    });
+  }
+
+  async function refreshAgents() {
+    try {
+      const records = await scan();
+      if (stopped) return;
+      agents = new Map(records.map(record => [record.agent.id, record]));
+      const snapshot: AgentList = {
+        agents: records.map(record => record.agent),
+        needsCount: records.filter(record => record.agent.status === 'needs').length,
+      };
+      list = JSON.stringify(snapshot);
+      viewers.forEach((_, socket) => sendList(socket));
+      for (const [socket, terminal] of terminals) {
+        if (agents.get(terminal.id)?.pane?.pane !== terminal.pane) socket.close();
+      }
+    } catch (error) {
+      console.error('Could not read the agent list.', error);
+    }
+  }
+
+  function allowedHost(host = '') {
+    const match = /^([a-z0-9.-]+)(?::[0-9]+)?$/i.exec(host);
+    if (!match) return false;
+    const name = match[1].toLowerCase();
+    return [loopback, 'localhost', tailnet?.address, ...(tailnet?.names ?? [])]
+      .some(allowed => allowed?.toLowerCase() === name);
+  }
+
+  function httpServer() {
+    const sockets = new Set<WebSocket>();
+    const server = createServer((request, response) => {
+      const host = request.headers.host;
+      if (!host || !allowedHost(host)) {
+        response.writeHead(403).end();
+        return;
+      }
+      const asset = assets.get(request.url?.split('?')[0] ?? '');
+      if (!asset || (request.method !== 'GET' && request.method !== 'HEAD')) {
+        response.writeHead(404).end();
+        return;
+      }
+      response.writeHead(200, {
+        'Content-Type': asset.type,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-cache',
+        'Content-Security-Policy': `default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://${host}; frame-ancestors 'none'; base-uri 'none'`,
+      }).end(request.method === 'HEAD' ? undefined : asset.body);
+    });
+    server.on('upgrade', (request, socket, head) => {
+      const { host, origin } = request.headers;
+      if (stopped || !host || !allowedHost(host) || origin?.toLowerCase() !== `http://${host.toLowerCase()}`) {
+        socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+        return;
+      }
+      const [path, query] = (request.url ?? '/').split('?', 2);
+      const parameters = new URLSearchParams(query);
+      const id = /^\/terminal\/(\d+-\d+)$/.exec(path)?.[1];
+      const pane = id ? agents.get(id)?.pane : undefined;
+      const size = { cols: Number(parameters.get('cols')), rows: Number(parameters.get('rows')) };
+      if (path !== '/agents' && !(pane && validSize(size))) {
+        socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+        return;
+      }
+      ws.handleUpgrade(request, socket, head, client => {
+        sockets.add(client);
+        client.on('pong', () => awaitingPong.delete(client));
+        client.on('error', () => client.terminate());
+        client.on('close', () => {
+          sockets.delete(client);
+          viewers.delete(client);
+          terminals.delete(client);
+          awaitingPong.delete(client);
+        });
+
+        if (id && pane) {
+          try {
+            attach(client, pane, size);
+            terminals.set(client, { id, pane: pane.pane });
+          } catch {
+            client.close();
+          }
+        } else {
+          viewers.set(client, { sending: false });
+          sendList(client);
+        }
+      });
+    });
+    return {
+      server,
+      close() {
+        sockets.forEach(socket => socket.terminate());
+        server.close();
+      },
+    };
+  }
+
+  // Complete each scan before starting another so snapshots arrive in order.
+  let scanTimer: NodeJS.Timeout;
+  function scheduleScan() {
+    scanTimer = setTimeout(async () => {
+      await refreshAgents();
+      if (!stopped) scheduleScan();
+    }, scanInterval);
+  }
+
+  async function refreshTailnet() {
+    const discovered = await getTailnet();
+    if (stopped) return;
+    const next = discovered && tailnetAddress(discovered.address) ? discovered : undefined;
+    if (tailnet?.address !== next?.address) {
+      tailnetServer?.close();
+      tailnetServer = undefined;
+      tailnet = undefined;
+      if (next) {
+        const server = httpServer();
+        tailnetServer = server;
+        try {
+          await bind(server.server, next.address);
+        } catch (error) {
+          if (!stopped) console.error('Could not listen on the Tailscale address.', error);
+          return;
+        }
+        if (stopped) {
+          server.close();
+          return;
+        }
+      }
+    }
+    tailnet = next;
+  }
+
+  const localServer = httpServer();
+  await refreshAgents();
+  await bind(localServer.server, loopback);
+  scheduleScan();
+
+  let tailnetTimer: NodeJS.Timeout;
+  async function scheduleTailnet() {
+    try {
+      await refreshTailnet();
+    } catch (error) {
+      console.error('Could not check the Tailscale address.', error);
+    } finally {
+      if (!stopped) tailnetTimer = setTimeout(() => void scheduleTailnet(), tailnetInterval);
+    }
+  }
+  const tailnetReady = scheduleTailnet();
+
+  const heartbeat = setInterval(() => {
+    for (const socket of ws.clients) {
+      if (awaitingPong.has(socket)) socket.terminate();
+      else if (socket.readyState === WebSocket.OPEN) {
+        awaitingPong.add(socket);
+        socket.ping();
+      }
+    }
+  }, heartbeatInterval);
+
+  return {
+    tailnetReady,
+    close() {
+      stopped = true;
+      clearTimeout(scanTimer);
+      clearTimeout(tailnetTimer);
+      clearInterval(heartbeat);
+      for (const socket of ws.clients) socket.terminate();
+      ws.close();
+      localServer.close();
+      tailnetServer?.close();
+    },
+  };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const app = await startAgencia({ assets: await loadAssets() });
+  process.once('SIGINT', () => app.close());
+  process.once('SIGTERM', () => app.close());
+}

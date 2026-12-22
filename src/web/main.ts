@@ -113,7 +113,7 @@ function selectFromAddress() {
     return;
   }
   const id = /^#(\d+-\d+)$/.exec(location.hash)?.[1];
-  if (!phone.matches && !id && !history.state?.showList && agents.length) {
+  if (!phone.matches && !id && agents.length) {
     const first = agents[0].id;
     history.replaceState(null, '', `#${first}`);
     select(first);
@@ -151,10 +151,7 @@ function updateList(snapshot: AgentList) {
       row = rowTemplate.content.firstElementChild!.cloneNode(true) as HTMLLIElement;
       const button = row.firstElementChild as HTMLButtonElement;
       button.addEventListener('click', () => {
-        if (selected !== agent.id) {
-          if (!selected) history.replaceState({ showList: true }, '');
-          history.pushState({ fromList: !selected }, '', `#${agent.id}`);
-        }
+        if (selected !== agent.id) history.pushState({ fromList: !selected }, '', `#${agent.id}`);
         select(agent.id);
         if (!phone.matches && !frame.hidden) terminal?.focus();
       });
@@ -197,12 +194,7 @@ function connectList() {
 
 add.addEventListener('click', () => {
   if (selected === 'new') return;
-  const position = { fromList: true };
-  if (history.state?.fromList) history.replaceState(position, '', '#new');
-  else {
-    history.replaceState({ showList: true }, '', location.pathname + location.search);
-    history.pushState(position, '', '#new');
-  }
+  history.pushState({ fromList: !selected }, '', '#new');
   select('new');
 });
 
@@ -214,7 +206,7 @@ function focusList(previous: string | undefined) {
 element('back').addEventListener('click', () => {
   if (history.state?.fromList) history.back();
   else {
-    history.replaceState({ showList: true }, '', location.pathname + location.search);
+    history.replaceState(null, '', location.pathname + location.search);
     const previous = selected;
     select(undefined);
     focusList(previous);

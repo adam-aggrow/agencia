@@ -68,7 +68,7 @@ Follow the mockup:
 - **On opening:** no text, no folder picked, Claude Code picked. On a computer the cursor is in the folder field. On a phone it isn't, so the keyboard doesn't cover the list.
 - **Filtering:** ask the server as Adam types, and ignore answers that arrive out of order. If the picked folder is no longer listed, it's no longer picked.
 - **Start** works once a folder is picked. While waiting it says "Starting…" and can't be pressed again.
-- **When it has started:** open the new agent once it's in the list, never showing "This agent has ended." on the way. Replace `#new` in the history, so back goes to the list. If Adam has moved to another agent meanwhile, leave them there.
+- **When it has started:** open the new agent once it's in the list, never showing "This agent has ended." on the way. Replace `#new` in the history, so back goes to the list on a phone, and to the previous agent on a computer. If Adam has moved to another agent meanwhile, leave them there.
 - **When it fails:** show the message above the Start button, announced to screen readers, and keep the choices.
 - **No agents running:** the text becomes "Press + to start one, or start one in a terminal." in both places it appears.
 

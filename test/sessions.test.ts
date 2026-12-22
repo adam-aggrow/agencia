@@ -84,7 +84,7 @@ ln -s "/proc/$$" "$HOME/proc/$$"
 IFS= read -r
 `, { mode: 0o700 });
   await writeFile(join(f.bin, 'systemd-run'), `#!/bin/bash
-[[ ! -v TMUX && ! -v TMUX_PANE ]] || exit 8
+[[ ! -v TMUX && ! -v TMUX_PANE && ! -v npm_config_prefix && ! -v INIT_CWD && $PATH != */node_modules/* ]] || exit 8
 printf '%s\\0' "$@" > "$HOME/scope.log"
 [[ "$1 $2 $3 $4" = '--user --scope --quiet --collect' ]] || exit 9
 shift 4
@@ -97,7 +97,10 @@ exec "$@"
   const service = await startAgencia({
     assets: new Map(), scan, getTailnet: async () => undefined,
     sessions: {
-      home: f.root, env: { ...f.env, TMUX: 'inherited', TMUX_PANE: 'inherited' },
+      home: f.root, env: {
+        ...f.env, TMUX: 'inherited', TMUX_PANE: 'inherited', npm_config_prefix: 'inherited', INIT_CWD: 'inherited',
+        PATH: `/repo/node_modules/.bin:${f.env.PATH}`,
+      },
       scope: cold ? [] : undefined,
     },
     bind: async server => {

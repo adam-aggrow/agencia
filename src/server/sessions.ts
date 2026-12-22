@@ -92,6 +92,11 @@ export function createSessionStarter(findAgent: (pane: string, session: string) 
   const environment = { ...env };
   delete environment.TMUX;
   delete environment.TMUX_PANE;
+  // npm start adds its own settings. If this starts tmux, every later session would inherit them.
+  for (const key of Object.keys(environment)) {
+    if (key.startsWith('npm_') || key === 'INIT_CWD') delete environment[key];
+  }
+  environment.PATH = environment.PATH?.split(':').filter(path => !path.includes('/node_modules/')).join(':');
 
   return async function startSession(request: IncomingMessage): Promise<StartedSession> {
     const input = await readStartRequest(request);

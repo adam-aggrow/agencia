@@ -1,5 +1,6 @@
 import type { Agent, AgentList } from '../shared/messages.ts';
 import { makeNewSession } from './new-session.ts';
+import { makeSavedSessions } from './saved-sessions.ts';
 import { makeTerminal, retryDelay, socketUrl } from './terminal.ts';
 
 function element<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -10,6 +11,8 @@ const app = element('app');
 const main = element('main');
 const add = element<HTMLButtonElement>('add');
 const list = element('list');
+const groups = { sessions: element('sessions'), other: element('other') };
+const split = element('split');
 const head = element('head');
 const title = element('title');
 const where = element('where');
@@ -25,7 +28,7 @@ const rowTemplate = element<HTMLTemplateElement>('row');
 // Use the same phone breakpoint as the mockup and stylesheet.
 const phone = matchMedia('(max-width: 719px)');
 const rows = new Map<string, HTMLLIElement>();
-const statusLabels = { needs: 'Needs you', working: 'Working', idle: 'Idle', running: 'Running' };
+const statusLabels = { needs: 'Needs you', working: 'Working', idle: 'Idle', running: 'Running', unloaded: 'Unloaded' };
 let agents: Agent[] = [];
 let loaded = false;
 let selected: string | undefined;
@@ -33,12 +36,32 @@ let lastSelected: Agent | undefined;
 let terminal: ReturnType<typeof makeTerminal> | undefined;
 let listSocket: WebSocket | undefined;
 let listRetry: number | undefined;
-let readyAgent: string | undefined;
+let readyAgent: { from: string; id: string } | undefined;
 const openNewSession = makeNewSession(phone, id => {
   if (location.hash !== '#new') return;
-  readyAgent = id;
+  readyAgent = { from: 'new', id };
   openStartedAgent();
 });
+const savedSessions = makeSavedSessions(
+  () => select(selected),
+  (from, id) => {
+    readyAgent = { from, id };
+    openStartedAgent();
+  },
+  id => {
+    const index = agents.findIndex(agent => agent.id === id);
+    const next = agents[index + 1]?.id ?? agents[index - 1]?.id;
+    return () => {
+      const other = agents.find(agent => agent.id === next) ?? agents.find(agent => agent.id !== id);
+      const destination = phone.matches ? undefined : other?.id;
+      history.replaceState(history.state, '', destination ? `#${destination}` : location.pathname + location.search);
+      select(destination);
+      if (destination && !frame.hidden) terminal?.focus();
+      else if (other) focusList(other.id);
+      else add.focus();
+    };
+  },
+);
 
 function text(node: Element, value: string) {
   if (node.textContent !== value) node.textContent = value;
@@ -60,8 +83,8 @@ function updateAges() {
 
 function select(id: string | undefined) {
   const creating = id === 'new';
-  if (!creating) readyAgent = undefined;
   if (id !== selected) {
+    readyAgent = undefined;
     lastSelected = undefined;
     main.setAttribute('aria-label', creating ? 'New session' : 'Agent terminal');
     if (creating) add.setAttribute('aria-current', 'true');
@@ -71,6 +94,8 @@ function select(id: string | undefined) {
   app.dataset.open = String(Boolean(selected));
   const agent = agents.find(agent => agent.id === id);
   if (agent) lastSelected = agent;
+  const held = id && (savedSessions.pending(id) || readyAgent?.from === id) ? lastSelected : undefined;
+  const current = agent ?? held;
 
   for (const [rowId, row] of rows) {
     const current = String(rowId === id);
@@ -78,19 +103,24 @@ function select(id: string | undefined) {
     if (button.getAttribute('aria-current') !== current) button.setAttribute('aria-current', current);
   }
 
-  const shown = agent ?? lastSelected;
+  const shown = current ?? lastSelected;
   head.hidden = !id;
   text(title, creating ? 'New session' : shown?.name ?? 'Agencia');
   text(where, shown ? `${shown.tool} · ${shown.detail}` : '');
   frame.hidden = keys.hidden = !agent?.live;
   listEmpty.hidden = !loaded || agents.length > 0;
 
-  note.hidden = creating || !loaded || Boolean(agent?.live) || (!id && agents.length > 0);
-  outsideTip.hidden = !agent || agent.live;
+  savedSessions.show(id, current, Boolean(id && readyAgent?.from === id));
+  note.hidden = creating || !loaded || Boolean(current?.live) || (!id && agents.length > 0);
+  outsideTip.hidden = !current || current.live || current.status === 'unloaded';
   if (!note.hidden) {
-    if (agent) {
+    if (current?.status === 'unloaded') {
+      text(noteTitle, 'This session is unloaded');
+      text(noteDetail, current.hasConversation ? 'Reload it to pick up the conversation where it stopped.'
+        : 'It had no conversation yet, so reloading starts a new one.');
+    } else if (current) {
       text(noteTitle, 'No live view for this one');
-      const state = { needs: 'waiting for you', working: 'working', idle: 'idle', running: 'running' }[agent.status];
+      const state = { needs: 'waiting for you', working: 'working', idle: 'idle', running: 'running' }[current.status];
       text(noteDetail, `It’s running in a terminal tab outside tmux, so Agencia can see that it’s ${state} but can’t show its screen.`);
     } else if (id) {
       text(noteTitle, 'This agent has ended.');
@@ -123,8 +153,9 @@ function selectFromAddress() {
 }
 
 function openStartedAgent() {
-  const id = readyAgent;
-  if (!id || location.hash !== '#new' || !agents.some(agent => agent.id === id && agent.live)) return false;
+  if (!readyAgent) return false;
+  const { from, id } = readyAgent;
+  if (location.hash !== `#${from}` || !agents.some(agent => agent.id === id && agent.live)) return false;
   history.replaceState(history.state, '', `#${id}`);
   select(id);
   if (!phone.matches) terminal?.focus();
@@ -135,6 +166,7 @@ function updateList(snapshot: AgentList) {
   const firstList = !loaded;
   loaded = true;
   agents = snapshot.agents;
+  savedSessions.updated(agents);
   document.title = snapshot.needsCount ? `(${snapshot.needsCount}) Agencia` : 'Agencia';
   const active = document.activeElement;
   const present = new Set(agents.map(agent => agent.id));
@@ -144,7 +176,8 @@ function updateList(snapshot: AgentList) {
     rows.delete(id);
   }
 
-  let position = list.firstElementChild;
+  let group: HTMLElement | undefined;
+  let position: Element | null = null;
   for (const agent of agents) {
     let row = rows.get(agent.id);
     if (!row) {
@@ -157,9 +190,13 @@ function updateList(snapshot: AgentList) {
       });
       rows.set(agent.id, row);
     }
+    if (group !== groups[agent.group]) {
+      group = groups[agent.group];
+      position = group.firstElementChild;
+    }
     if (row !== position) {
-      if (row.parentElement === list && typeof list.moveBefore === 'function') list.moveBefore(row, position);
-      else list.insertBefore(row, position);
+      if (row.parentElement === group && typeof group.moveBefore === 'function') group.moveBefore(row, position);
+      else group.insertBefore(row, position);
     }
     position = row.nextElementSibling;
 
@@ -168,10 +205,12 @@ function updateList(snapshot: AgentList) {
     const markClass = `mark ${agent.status === 'running' ? 'idle' : agent.status}`;
     if (mark.className !== markClass) mark.className = markClass;
     status.classList.toggle('ask', agent.status === 'needs');
+    row.firstElementChild!.classList.toggle('off', agent.status === 'unloaded');
     text(status, statusLabels[agent.status]);
     text(row.querySelector('.name')!, agent.name);
     text(row.querySelector('.location')!, ` · ${agent.tool} · ${agent.detail}`);
   }
+  split.hidden = groups.other.hidden = !groups.other.childElementCount;
   if (active instanceof HTMLElement && list.contains(active) && document.activeElement !== active) {
     active.focus({ preventScroll: true });
   }

@@ -22,7 +22,7 @@ test('HTTP and WebSocket access checks use only the allowed hosts and same origi
   const service = await startAgencia({
     scan: async () => records,
     getTailnet: async () => ({ address: '100.85.10.11', names: ['test-box.example.ts.net', 'test-box'] }),
-    bind, assets: await loadAssets(),
+    bind, assets: await loadAssets(), sessions: { home: directory },
   });
   t.after(async () => {
     service.close();
@@ -76,7 +76,8 @@ test('HTTP and WebSocket access checks use only the allowed hosts and same origi
   const client = new WebSocket(`ws+unix://${path}:/agents`, { headers: { Host: host }, origin: `http://${host}` });
   const [snapshot] = await once(client, 'message');
   assert.deepEqual(JSON.parse(snapshot.toString()), { agents: [], needsCount: 0 });
-  const agent = { id: '42-100', tool: 'Claude Code', name: 'Fake agent', detail: 'test', status: 'needs', live: false } as const;
+  const agent = { id: '42-100', tool: 'Claude Code', name: 'Fake agent', detail: 'test',
+    status: 'needs', live: false, group: 'other' } as const;
   records = [{ agent }];
   const [updated] = await once(client, 'message', { signal: AbortSignal.timeout(3_000) });
   assert.deepEqual(JSON.parse(updated.toString()), { agents: [agent], needsCount: 1 });
@@ -84,11 +85,13 @@ test('HTTP and WebSocket access checks use only the allowed hosts and same origi
   await once(client, 'close');
 });
 
-test('an unavailable or invalid Tailscale address leaves loopback as the only listener', async () => {
+test('an unavailable or invalid Tailscale address leaves loopback as the only listener', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'agencia-http-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
   for (const tailnet of [undefined, { address: '0.0.0.0', names: [] }, { address: '192.168.1.1', names: [] }]) {
     const addresses: string[] = [];
     const service = await startAgencia({
-      scan: async () => [], getTailnet: async () => tailnet, assets: new Map(),
+      scan: async () => [], getTailnet: async () => tailnet, assets: new Map(), sessions: { home },
       bind: async (_server, host) => { addresses.push(host); },
     });
     try {

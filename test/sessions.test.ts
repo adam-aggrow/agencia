@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import WebSocket from 'ws';
 import { createAgentScanner, runTmux } from '../src/server/agents.ts';
 import { startAgencia } from '../src/server/main.ts';
-import { tmuxFixture } from './tmux-fixture.ts';
+import type { AgentList } from '../src/shared/messages.ts';
+import { tmuxFixture, until } from './tmux-fixture.ts';
 
 const host = 'localhost:8767';
 const origin = `http://${host}`;
@@ -70,16 +72,16 @@ test('folder requests filter and group paths under a temporary home', async t =>
 
 async function sessionsFixture(t: TestContext, cold = false) {
   const f = await tmuxFixture(t, { cold });
-  const path = join(f.root, 'http.sock');
   const proc = join(f.root, 'proc');
   const scopeLog = join(f.root, 'scope.log');
+  const saved = join(f.root, '.local/share/agencia/unloaded.json');
   await mkdir(proc);
   await writeFile(join(f.root, '.bashrc'), `export AGENCIA_TEST_BASHRC=loaded
 codex() { printf 'Fake agent failed to open\\n'; return 7; }
 grok() { printf 'Fake agent exited cleanly\\n'; }
 `);
   await writeFile(join(f.bin, 'claude'), `#!/bin/bash
-printf '%s\\0' "$PWD" "$AGENCIA_TEST_BASHRC" > "$HOME/agent-$$"
+printf '%s\\0' "$PWD" "$AGENCIA_TEST_BASHRC" "$@" > "$HOME/agent-$$"
 ln -s "/proc/$$" "$HOME/proc/$$"
 IFS= read -r
 `, { mode: 0o700 });
@@ -94,26 +96,41 @@ exec "$@"
   const scan = createAgentScanner({
     proc, home: f.root, command: (...args) => runTmux(args, f.env),
   });
-  const service = await startAgencia({
-    assets: new Map(), scan, getTailnet: async () => undefined,
-    sessions: {
-      home: f.root, env: {
-        ...f.env, TMUX: 'inherited', TMUX_PANE: 'inherited', npm_config_prefix: 'inherited', INIT_CWD: 'inherited',
-        PATH: `/repo/node_modules/.bin:${f.env.PATH}`,
+  let starts = 0;
+  async function startServer() {
+    const path = join(f.root, `http-${starts++}.sock`);
+    const service = await startAgencia({
+      assets: new Map(), scan, getTailnet: async () => undefined,
+      sessions: {
+        home: f.root, proc, env: {
+          ...f.env, TMUX: 'inherited', TMUX_PANE: 'inherited', npm_config_prefix: 'inherited', INIT_CWD: 'inherited',
+          PATH: `/repo/node_modules/.bin:${f.env.PATH}`,
+        },
+        scope: cold ? [] : undefined,
       },
-      scope: cold ? [] : undefined,
-    },
-    bind: async server => {
-      server.listen(path);
-      await once(server, 'listening');
-    },
-  });
-  t.after(() => service.close());
+      bind: async server => {
+        server.listen(path);
+        await once(server, 'listening');
+      },
+    });
+    t.after(() => service.close());
+    const action = (id: string, kind: string, headers: Record<string, string> = { Host: host, Origin: origin }) =>
+      send(path, `/sessions/${id}/${kind}`, headers, '');
+    async function watch() {
+      const client = new WebSocket(`ws+unix://${path}:/agents`, { headers: { Host: host }, origin });
+      let latest: AgentList;
+      client.on('message', data => { latest = JSON.parse(data.toString()); });
+      await once(client, 'message');
+      return () => latest;
+    }
+    return { path, action, watch, close: service.close };
+  }
+  const server = await startServer();
 
   const post = (folder: string, tool = 'claude', headers: Record<string, string> = { Host: host, Origin: origin }) =>
-    send(path, '/sessions', headers, JSON.stringify({ folder, tool }));
+    send(server.path, '/sessions', headers, JSON.stringify({ folder, tool }));
 
-  async function started(result: Awaited<ReturnType<typeof post>>, folder: string) {
+  async function started(result: Awaited<ReturnType<typeof post>>, folder: string, ...args: string[]) {
     assert.equal(result.status, 201, result.body);
     const { id } = JSON.parse(result.body);
     assert.match(id, /^\d+-\d+$/);
@@ -121,10 +138,10 @@ exec "$@"
     assert.ok(record?.agent.live);
     assert.ok(record.pane);
     const [pid] = id.split('-');
-    assert.equal(await readFile(join(f.root, `agent-${pid}`), 'utf8'), `${folder}\0loaded\0`);
+    assert.equal(await readFile(join(f.root, `agent-${pid}`), 'utf8'), [folder, 'loaded', ...args, ''].join('\0'));
     return record.agent.name;
   }
-  return { ...f, path, scopeLog, post, started };
+  return { ...f, ...server, proc, saved, scopeLog, post, started, startServer, scan };
 }
 
 test('starts in the selected folder, scopes the command, and gives simultaneous sessions distinct names', async t => {
@@ -174,4 +191,235 @@ test('access and validation failures start nothing', async t => {
   assert.equal((await send(f.path, '/sessions', { Host: host, Origin: origin }, ' '.repeat(33 * 1024))).status, 413);
   assert.equal(await f.command('list-sessions'), '');
   await assert.rejects(readFile(f.scopeLog), { code: 'ENOENT' });
+});
+
+test('unload saves the title and conversation, keeps the other window, and reloads once after a restart', async t => {
+  const f = await sessionsFixture(t);
+  const firstDevice = await f.watch();
+  const secondDevice = await f.watch();
+  const folder = join(f.root, 'folder');
+  await mkdir(folder);
+  await mkdir(join(f.root, '.claude/sessions'), { recursive: true });
+  await mkdir(join(f.root, '.claude/projects/project'), { recursive: true });
+
+  const opened = await f.post(folder);
+  assert.equal(opened.status, 201);
+  const { id } = JSON.parse(opened.body);
+  const [pid] = id.split('-');
+  const { pane } = (await f.scan()).find(({ agent }) => agent.id === id)!;
+  await f.command('rename-session', '-t', pane!.session, 'picked-name');
+  await f.command('new-window', '-t', pane!.session, '-n', 'keep', 'bash', '-c', 'read -r');
+  await writeFile(join(f.root, '.claude/sessions', `${pid}.json`),
+    JSON.stringify({ sessionId: 'chat_A-1', name: 'Agent title', status: 'idle' }));
+  await writeFile(join(f.root, '.claude/projects/project/chat_A-1.jsonl'), '{}\n');
+  await until(() => firstDevice().agents.some(agent => agent.id === id && agent.status === 'idle'),
+    'The idle Claude session did not appear.');
+  assert.equal((await f.action(id, 'unload')).status, 204);
+  await until(() => [firstDevice, secondDevice].every(device => device().agents.some(
+    agent => agent.id === id && agent.status === 'unloaded' && agent.hasConversation && !agent.live)),
+  'Both devices did not see the saved row.');
+  assert.equal(await f.command('list-windows', '-t', pane!.session, '-F', '#{window_name}'), 'keep');
+  assert.equal((await stat(f.saved)).mode & 0o777, 0o600);
+  const [saved] = JSON.parse(await readFile(f.saved, 'utf8'));
+  assert.deepEqual({ ...saved, savedAt: 0 }, {
+    id, tool: 'claude', folder, name: 'picked-name', title: 'Agent title', conversation: 'chat_A-1', savedAt: 0,
+  });
+
+  f.close();
+  const restarted = await f.startServer();
+  const list = await restarted.watch();
+  assert.equal(list().agents[0]?.status, 'unloaded');
+  const results = await Promise.all([restarted.action(id, 'reload'), restarted.action(id, 'reload')]);
+  assert.deepEqual(results.map(result => result.status).sort(), [201, 409]);
+  const result = results.find(result => result.status === 201)!;
+  assert.equal(await f.started(result, folder, '--resume', 'chat_A-1'), 'picked-name-2');
+  const { id: newId } = JSON.parse(result.body);
+  assert.notEqual(newId, id);
+  await until(() => list().agents.length === 1 && list().agents[0]?.id === newId,
+    'The reloaded row did not replace the saved row.');
+  assert.deepEqual(JSON.parse(await readFile(f.saved, 'utf8')), []);
+  assert.equal(await readFile(join(f.root, '.claude/projects/project/chat_A-1.jsonl'), 'utf8'), '{}\n');
+});
+
+test('Codex receives Escape while working, waits for idle, and quits on its second Ctrl-C', async t => {
+  const f = await sessionsFixture(t);
+  const list = await f.watch();
+  const log = join(f.root, 'keys');
+  await writeFile(join(f.bin, 'codex'), `#!/bin/bash
+ln -s "/proc/$$" "$HOME/proc/$$"
+stty -icanon -echo -isig
+printf 'codex resume old_chat\\n'
+printf '\\033]2;⠋ Working | folder\\007'
+typed=unfinished
+while key=$(dd bs=1 count=1 status=none) && [[ -n $key ]]; do
+  case "$key" in
+    $'\\e')
+      printf 'Escape\\n' >> "$HOME/keys"
+      sleep .45
+      printf '\\033]2;Working | folder\\007'
+      printf 'idle\\n' >> "$HOME/keys"
+      ;;
+    $'\\003')
+      printf 'Ctrl-C\\n' >> "$HOME/keys"
+      if [[ -n $typed ]]; then typed=; continue; fi
+      printf 'Continue: codex resume wrapped_id_and_more_characters\\n'
+      exit 0
+      ;;
+  esac
+done
+`, { mode: 0o700 });
+  await f.command('new-session', '-d', '-s', 'codex-test', '-x', '30', '-c', f.root, 'codex');
+  await until(() => list().agents[0]?.status === 'working', 'The working Codex session did not appear.');
+  const id = list().agents[0].id;
+  const result = await f.action(id, 'unload');
+  assert.equal(result.status, 204, result.body);
+  assert.equal(await readFile(log, 'utf8'), 'Escape\nidle\nCtrl-C\nCtrl-C\n');
+  const [saved] = JSON.parse(await readFile(f.saved, 'utf8'));
+  assert.equal(saved.conversation, 'wrapped_id_and_more_characters');
+  assert.equal(await f.command('list-sessions'), '');
+
+  await f.command('new-session', '-d', '-s', 'idle-codex', 'codex');
+  const pane = await f.command('display-message', '-p', '-t', 'idle-codex:', '#{pane_id}');
+  await until(() => list().agents.some(agent => agent.status === 'working'), 'The second Codex session did not appear.');
+  await f.command('select-pane', '-t', pane, '-T', 'Idle Codex');
+  await until(() => list().agents.some(agent => agent.status === 'idle'), 'The idle Codex title did not appear.');
+  assert.equal((await f.action(list().agents.find(agent => agent.status === 'idle')!.id, 'unload')).status, 204);
+  assert.equal(await readFile(log, 'utf8'), 'Escape\nidle\nCtrl-C\nCtrl-C\nCtrl-C\nCtrl-C\n');
+});
+
+test('a SIGTERM timeout leaves the agent running, restores its pane option and forgets the record', async t => {
+  const f = await sessionsFixture(t);
+  const list = await f.watch();
+  await writeFile(join(f.bin, 'grok'), `#!/bin/bash
+trap '' TERM
+ln -s "/proc/$$" "$HOME/proc/$$"
+while IFS= read -r line; do :; done
+`, { mode: 0o700 });
+  await f.command('new-session', '-ds', 'ignores-stop', 'grok');
+  const pane = await f.command('display-message', '-p', '-t', 'ignores-stop:', '#{pane_id}');
+  await f.command('set-option', '-p', '-t', pane, 'remain-on-exit', 'failed');
+  await until(() => list().agents[0]?.tool === 'Grok Build', 'The fake Grok session did not appear.');
+  const id = list().agents[0].id;
+  const stopping = f.action(id, 'unload');
+  await until(async () => (await readFile(f.saved, 'utf8').catch(() => '')).includes(id),
+    'The pre-stop record was not written.');
+  assert.equal(list().agents[0]?.status, 'running');
+  const result = await stopping;
+  assert.equal(result.status, 409);
+  assert.match(result.body, /did not quit within 10 seconds/);
+  assert.deepEqual(JSON.parse(await readFile(f.saved, 'utf8')), []);
+  assert.equal(await f.command('show-options', '-pqv', '-t', pane, 'remain-on-exit'), 'failed');
+  assert.equal(await f.command('display-message', '-p', '-t', pane, '#{pane_dead}'), '0');
+});
+
+test('missing folders and failed reloads keep their records, and remove forgets only the record', async t => {
+  const f = await sessionsFixture(t);
+  await mkdir(join(f.saved, '..'), { recursive: true });
+  const missing = { id: '31-11', folder: join(f.root, 'missing'), tool: 'claude', name: 'saved', title: 'Task', savedAt: 1 };
+  const failure = { ...missing, id: '32-12', folder: f.root, tool: 'codex', savedAt: 2 };
+  const fresh = { ...missing, id: '33-13', folder: f.root, savedAt: 3 };
+  await writeFile(f.saved, JSON.stringify([missing, failure, fresh]));
+  const gone = await f.action(missing.id, 'reload');
+  assert.equal(gone.status, 400);
+  assert.match(gone.body, /saved folder is unavailable/);
+  const error = await f.action(failure.id, 'reload');
+  assert.equal(error.status, 500);
+  assert.match(error.body, /Fake agent failed to open/);
+  assert.deepEqual(JSON.parse(await readFile(f.saved, 'utf8')), [missing, failure, fresh]);
+  assert.equal(await f.started(await f.action(fresh.id, 'reload'), f.root), 'saved');
+  assert.equal((await f.action(failure.id, 'remove')).status, 204);
+  assert.deepEqual(JSON.parse(await readFile(f.saved, 'utf8')), [missing]);
+});
+
+test('action requests reject disallowed origins, hosts, unknown ids and agents outside tmux', async t => {
+  const f = await sessionsFixture(t);
+  const running = await f.post(f.root);
+  const { id } = JSON.parse(running.body);
+  const list = await f.watch();
+  const outside = f.client(join(f.bin, 'claude'), []);
+  await until(() => list().agents.some(agent => agent.group === 'other'), 'The outside fake agent was not listed.');
+  const away = list().agents.find(agent => agent.group === 'other')!.id;
+  const saved = { id: '31-11', folder: f.root, tool: 'claude', name: 'saved', title: 'Task', savedAt: 1 };
+  await mkdir(join(f.saved, '..'), { recursive: true });
+  const original = JSON.stringify([saved]);
+  await writeFile(f.saved, original);
+  const forbidden: Record<string, string>[] = [
+    { Host: 'wrong.example', Origin: 'http://wrong.example' },
+    { Host: host, Origin: 'http://wrong.example' },
+    { Host: host },
+  ];
+  for (const [kind, target] of [['unload', id], ['reload', saved.id], ['remove', saved.id]]) {
+    for (const headers of forbidden) {
+      assert.equal((await f.action(target, kind, headers)).status, 403);
+    }
+    assert.equal((await f.action('999-999', kind)).status, 404);
+    assert.equal((await f.action(away, kind)).status, 404);
+  }
+  assert.equal(await readFile(f.saved, 'utf8'), original);
+  assert.equal(await f.command('list-sessions', '-F', '#{session_id}'), '$0');
+  outside.client.kill();
+  await outside.exited;
+});
+
+test('an unreadable saved record or unsafe id is left alone and prevents any unload or reload', async t => {
+  const logged = t.mock.method(console, 'error', () => {});
+  const f = await sessionsFixture(t);
+  const running = await f.post(f.root);
+  const { id } = JSON.parse(running.body);
+  const savedId = '31-11';
+  const list = await f.watch();
+  await until(() => list().agents.some(agent => agent.id === id), 'The test agent did not appear.');
+  await mkdir(join(f.saved, '..'), { recursive: true });
+  const marker = join(f.root, 'shell-marker');
+  const invalid = { id: savedId, folder: f.root, tool: 'claude', name: 'saved', title: 'Task', savedAt: 1,
+    conversation: `ok; touch '${marker}'` };
+  for (const damaged of ['{', JSON.stringify([invalid])]) {
+    await writeFile(f.saved, damaged);
+    assert.equal((await f.action(id, 'unload')).status, 500);
+    assert.equal((await f.action(savedId, 'reload')).status, 500);
+    assert.equal(await readFile(f.saved, 'utf8'), damaged);
+    assert.equal(await f.command('list-sessions', '-F', '#{session_id}'), '$0');
+    await assert.rejects(stat(marker), { code: 'ENOENT' });
+  }
+  assert.equal(logged.mock.calls[0]?.arguments[0], 'Could not read unloaded sessions.');
+});
+
+test('OpenCode prints its resume command on SIGTERM and the starter receives resume ids as arguments', async t => {
+  const f = await sessionsFixture(t);
+  await writeFile(join(f.root, '.bashrc'), 'export AGENCIA_TEST_BASHRC=loaded\n');
+  for (const tool of ['codex', 'grok', 'agy', 'opencode']) {
+    await writeFile(join(f.bin, tool), `#!/bin/bash
+trap 'printf "opencode -s saved_open\\n"; exit' TERM
+printf '%s\\0' "$PWD" "$AGENCIA_TEST_BASHRC" "$@" > "$HOME/agent-$$"
+ln -s "/proc/$$" "$HOME/proc/$$"
+IFS= read -r
+`, { mode: 0o700 });
+  }
+  const open = await f.post(f.root, 'opencode');
+  assert.equal(open.status, 201, open.body);
+  const { id } = JSON.parse(open.body);
+  assert.equal((await f.action(id, 'unload')).status, 204);
+  const [saved] = JSON.parse(await readFile(f.saved, 'utf8'));
+  assert.equal(saved.conversation, 'saved_open');
+  const tools = [['codex', 'resume'], ['grok', '--resume'], ['agy', '--conversation']];
+  const entries = tools.map(([tool], index) => ({
+    ...saved, id: `31-${index}`, tool, name: tool, conversation: `saved_${tool}`,
+  }));
+  await writeFile(f.saved, JSON.stringify([saved, ...entries]));
+
+  const list = await f.watch();
+  await until(() => list().agents.some(agent => agent.id === id && agent.status === 'unloaded'),
+    'The OpenCode session did not unload.');
+  const reloaded = await f.action(id, 'reload');
+  assert.equal(await f.started(reloaded, f.root, '-s', 'saved_open'), saved.name);
+  await Promise.all(entries.map(async (entry, index) => {
+    const resumed = await f.action(entry.id, 'reload');
+    assert.equal(await f.started(resumed, f.root, tools[index][1], entry.conversation), entry.name);
+  }));
+  assert.deepEqual(JSON.parse(await readFile(f.saved, 'utf8')), []);
+  const shellArgs = (await readFile(f.scopeLog, 'utf8')).split('\0');
+  const script = shellArgs[shellArgs.indexOf('-ic') + 1];
+  assert.match(script, /^"\$@"/);
+  assert.doesNotMatch(script, /saved_/);
+  assert.match(shellArgs[shellArgs.indexOf('-ic') + 5], /^saved_/);
 });

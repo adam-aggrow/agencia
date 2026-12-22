@@ -24,10 +24,12 @@ test('the linked client shows and types into the selected pane and leaves the de
   const path = join(root, 'terminal.sock');
   const service = await startAgencia({
     scan: async () => [{
-      agent: { id: '42-100', tool: 'Claude Code', name: 'Fake agent', detail: 'test', status: 'idle', live: true },
+      agent: { id: '42-100', tool: 'Claude Code', name: 'Fake agent', detail: 'test',
+        status: 'idle', live: true, group: 'sessions' },
       pane: { session, window, pane },
     }],
     getTailnet: async () => undefined,
+    sessions: { home: root },
     assets: new Map(),
     bind: async server => {
       server.listen(path);

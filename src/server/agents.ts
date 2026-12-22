@@ -3,7 +3,7 @@ import { readdir, readFile, readlink, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
-import { tools, type Agent, type AgentStatus, type Tool } from '../shared/messages.ts';
+import { tools, type Agent, type AgentList, type RunningStatus, type Tool } from '../shared/messages.ts';
 
 interface Process {
   pid: number;
@@ -22,6 +22,7 @@ export interface Pane {
 export interface AgentRecord {
   agent: Agent;
   pane?: Pane;
+  session?: { tool: Tool; folder: string; name: string; title: string };
 }
 
 const exec = promisify(execFile);
@@ -45,6 +46,32 @@ function parseStat(pid: number, line: string): Process | undefined {
   return { pid, name, parent: Number(parent), tty: Number(tty) >>> 0, start: BigInt(start) };
 }
 
+export async function readProcess(proc: string, pid: number) {
+  const line = await readFile(join(proc, String(pid), 'stat'), 'utf8').catch(error => {
+    if (error.code === 'ENOENT' || error.code === 'ESRCH') return '';
+    throw error;
+  });
+  return parseStat(pid, line);
+}
+
+export function displayedSession(name: string | undefined, title: string, folder: string) {
+  // tmux numbers a session that nobody named.
+  return name && !/^\d+$/.test(name) ? { name, detail: title } : { name: title, detail: folder };
+}
+
+export function agentList(running: AgentRecord[], unloaded: Agent[]): AgentList {
+  const agents = running.map(({ agent }) => agent);
+  const needsFirst = (a: Agent, b: Agent) => Number(b.status === 'needs') - Number(a.status === 'needs');
+  return {
+    agents: [
+      ...agents.filter(agent => agent.group === 'sessions').sort(needsFirst),
+      ...unloaded,
+      ...agents.filter(agent => agent.group === 'other').sort(needsFirst),
+    ],
+    needsCount: agents.filter(agent => agent.status === 'needs').length,
+  };
+}
+
 function oldestFirst(a: Process, b: Process): number {
   return a.start === b.start ? a.pid - b.pid : a.start < b.start ? -1 : 1;
 }
@@ -59,12 +86,12 @@ function hasAgentParent(process: Process, parents: Map<number, Process>, candida
   return false;
 }
 
-const claudeStatuses = new Map<string, AgentStatus>([
+const claudeStatuses = new Map<string, RunningStatus>([
   ['waiting', 'needs'], ['busy', 'working'], ['shell', 'working'], ['idle', 'idle'],
 ]);
 
 interface StatusDetails {
-  status: AgentStatus;
+  status: RunningStatus;
   name?: string;
   statusSince?: number;
 }
@@ -85,7 +112,7 @@ async function claudeDetails(file: string): Promise<StatusDetails> {
   }
 }
 
-async function paneDetails(tool: string, folder: string, pane: Pane, command: typeof tmux): Promise<StatusDetails> {
+export async function paneDetails(tool: 'codex' | 'agy', folder: string, pane: Pane, command = tmux): Promise<StatusDetails> {
   const title = (await command('display-message', '-p', '-t', pane.pane, '#{pane_title}')).trim();
   if (tool === 'codex') {
     if (!title) return { status: 'running' };
@@ -109,7 +136,7 @@ async function paneDetails(tool: string, folder: string, pane: Pane, command: ty
 async function findPanes(command: typeof tmux, device: (path: string) => Promise<number>) {
   const output = await command('list-panes', '-a', '-F',
     '#{session_id}\t#{window_id}\t#{pane_id}\t#{pane_tty}\t#{session_name}');
-  const panes = new Map<number, { pane: Pane; sessionName?: string }>();
+  const panes = new Map<number, { pane: Pane; sessionName: string }>();
   for (const line of output.split('\n')) {
     const [session, window, pane, path, ...nameParts] = line.split('\t');
     const name = nameParts.join('\t');
@@ -118,8 +145,7 @@ async function findPanes(command: typeof tmux, device: (path: string) => Promise
       !/^%\d+$/.test(pane) || !path?.startsWith('/dev/')) continue;
     const tty = await device(path).catch(() => 0);
     if (tty && !panes.has(tty)) {
-      // tmux numbers a session that nobody named.
-      panes.set(tty, { pane: { session, window, pane }, sessionName: /^\d+$/.test(name) ? undefined : name });
+      panes.set(tty, { pane: { session, window, pane }, sessionName: name });
     }
   }
   return panes;
@@ -140,8 +166,7 @@ export function createAgentScanner({
     const candidates = new Map<number, Process>();
     await Promise.all(entries.filter(entry => /^\d+$/.test(entry)).map(async entry => {
       const pid = Number(entry);
-      const line = await readFile(join(proc, entry, 'stat'), 'utf8').catch(() => '');
-      const process = parseStat(pid, line);
+      const process = await readProcess(proc, pid).catch(() => undefined);
       if (!process) return;
       processes.set(pid, process);
       if (!process.tty || !Object.hasOwn(tools, process.name)) return;
@@ -160,8 +185,8 @@ export function createAgentScanner({
     }
     const observedAt = now();
     const found = await Promise.all(Array.from(byTerminal.values(), async process => {
-      const cwd = await readlink(join(proc, String(process.pid), 'cwd')).catch(() => '/');
-      const folder = basename(cwd) || cwd;
+      const cwd = await readlink(join(proc, String(process.pid), 'cwd')).catch(() => undefined);
+      const folder = basename(cwd ?? '/') || '/';
       const { pane, sessionName } = panes.get(process.tty) ?? {};
       const tool = process.name as Tool;
       const id = `${process.pid}-${process.start}`;
@@ -177,10 +202,11 @@ export function createAgentScanner({
       }
       const title = details.name || folder;
       const agent: Agent = {
-        id, tool: tools[tool], name: sessionName || title, detail: sessionName ? title : folder,
-        status: details.status, statusSince: details.statusSince, live: Boolean(pane),
+        id, tool: tools[tool], ...displayedSession(sessionName, title, folder),
+        status: details.status, statusSince: details.statusSince, live: Boolean(pane), group: pane ? 'sessions' : 'other',
       };
-      return { agent, pane };
+      const session = cwd && sessionName ? { tool, folder: cwd, name: sessionName, title } : undefined;
+      return { agent, pane, session };
     }));
 
     previous = new Map(found.map(({ agent }) => [agent.id, agent]));

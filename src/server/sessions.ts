@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { basename, isAbsolute, join, sep } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { tools, type FolderGroup, type StartedSession } from '../shared/messages.ts';
+import { tools, type FolderGroup, type StartSession, type StartedSession } from '../shared/messages.ts';
 import { runTmux } from './agents.ts';
 
 // Leave room for a Linux path and its JSON escaping, without buffering an arbitrary request.
@@ -65,7 +65,7 @@ export class SessionError extends Error {
   }
 }
 
-async function readStartRequest(request: IncomingMessage): Promise<unknown> {
+export async function readStartRequest(request: IncomingMessage): Promise<StartSession> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
@@ -73,11 +73,25 @@ async function readStartRequest(request: IncomingMessage): Promise<unknown> {
     if (size > maxBody) throw new SessionError('The session request is too large.', 413);
     chunks.push(chunk);
   }
+  let input: { folder?: unknown; tool?: unknown } | null;
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } catch {
     throw new SessionError('Send a folder and agent as JSON.', 400);
   }
+  if (typeof input?.tool !== 'string' || !Object.hasOwn(tools, input.tool)) {
+    throw new SessionError('Choose an agent from the list.', 400);
+  }
+  if (typeof input.folder !== 'string') {
+    throw new SessionError('That folder is unavailable. Choose another folder.', 400);
+  }
+  return { folder: input.folder, tool: input.tool as StartSession['tool'] };
+}
+
+const resumeFlags = { claude: '--resume', codex: 'resume', grok: '--resume', agy: '--conversation', opencode: '-s' };
+
+export function validConversationId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z\d_][a-z\d_-]*$/i.test(value);
 }
 
 function tmuxArgument(value: string) {
@@ -98,24 +112,26 @@ export function createSessionStarter(findAgent: (pane: string, session: string) 
   }
   environment.PATH = environment.PATH?.split(':').filter(path => !path.includes('/node_modules/')).join(':');
 
-  return async function startSession(request: IncomingMessage): Promise<StartedSession> {
-    const input = await readStartRequest(request);
-    const { folder, tool } = (input ?? {}) as { folder?: unknown; tool?: unknown };
-    if (typeof tool !== 'string' || !Object.hasOwn(tools, tool)) {
-      throw new SessionError('Choose an agent from the list.', 400);
+  return async function startSession({ folder, tool, name: savedName, conversation }: StartSession & {
+    name?: string;
+    conversation?: string;
+  }): Promise<StartedSession> {
+    if (!isAbsolute(folder) || !await isFolder(folder)) {
+      throw new SessionError(savedName === undefined ? 'That folder is unavailable. Choose another folder.'
+        : 'The saved folder is unavailable.', 400);
     }
-    if (typeof folder !== 'string' || !isAbsolute(folder) || !await isFolder(folder)) {
-      throw new SessionError('That folder is unavailable. Choose another folder.', 400);
+    if (conversation !== undefined && !validConversationId(conversation)) {
+      throw new SessionError('The saved conversation id is invalid.', 400);
     }
+    const agentArgs = conversation === undefined ? [] : [resumeFlags[tool], conversation];
 
-    const base = (basename(folder) || sep).replace(/[.:]/g, '_');
-    // The tool is a key in the shared list. User-supplied names and paths stay in tmux arguments.
-    const script = `${tool}; code=$?; case $code in 0 | 130) ;; *) read -rp "Stopped with error $code. Press Enter to close. " ;; esac`;
+    const base = (savedName ?? (basename(folder) || sep)).replace(/[.:]/g, '_');
+    const script = '"$@"; code=$?; case $code in 0 | 130) ;; *) read -rp "Stopped with error $code. Press Enter to close. " ;; esac';
     // Try the unsuffixed name first. tmux makes the duplicate check and creation atomic.
     for (let number = 1; ; number++) {
       const name = number === 1 ? base : `${base}-${number}`;
       const command = [...scope, 'tmux', '-u', 'new-session', '-d', '-P', '-F', '#{pane_id} #{session_id}',
-        '-s', tmuxArgument(name), '-c', tmuxArgument(folder), '--', 'bash', '-ic', script,
+        '-s', tmuxArgument(name), '-c', tmuxArgument(folder), '--', 'bash', '-ic', script, 'agencia', tool, ...agentArgs,
         // Keep the output of even a fast exit until the startup check has read the pane.
         ';', 'set-option', '-p', 'remain-on-exit', 'on'];
       const [program, ...args] = command;

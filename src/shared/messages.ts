@@ -1,4 +1,5 @@
-export type AgentStatus = 'needs' | 'working' | 'idle' | 'running';
+export type RunningStatus = 'needs' | 'working' | 'idle' | 'running';
+export type AgentStatus = RunningStatus | 'unloaded';
 
 export const tools = {
   claude: 'Claude Code',
@@ -20,6 +21,8 @@ export interface Agent {
   status: AgentStatus;
   statusSince?: number;
   live: boolean;
+  group: 'sessions' | 'other';
+  hasConversation?: boolean;
 }
 
 export interface AgentList {

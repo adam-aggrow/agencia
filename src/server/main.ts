@@ -6,9 +6,10 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { AgentList } from '../shared/messages.ts';
-import { createAgentScanner, type AgentRecord } from './agents.ts';
-import { createSessionStarter, listFolders, SessionError } from './sessions.ts';
+import { agentList, createAgentScanner, type AgentRecord } from './agents.ts';
+import { createSessionStarter, listFolders, readStartRequest, SessionError } from './sessions.ts';
 import { connectTerminal, validSize } from './terminal.ts';
+import { createUnloadedSessions } from './unloaded.ts';
 
 // This port sits beside Workbench's two ports, 8765 and 8766.
 const port = 8767;
@@ -99,7 +100,7 @@ export async function startAgencia({
   getTailnet?: typeof readTailnet;
   bind?: typeof listen;
   attach?: typeof connectTerminal;
-  sessions?: Parameters<typeof createSessionStarter>[1] & { home?: string };
+  sessions?: Parameters<typeof createSessionStarter>[1] & Parameters<typeof createUnloadedSessions>[2];
   assets: Map<string, Asset>;
 }) {
   let agents = new Map<string, AgentRecord>();
@@ -116,6 +117,7 @@ export async function startAgencia({
       if (record.pane?.pane === pane && record.pane.session === session) return record.agent.id;
     }
   }, sessions);
+  const saved = createUnloadedSessions(id => agents.get(id), startSession, sessions);
 
   function sendList(socket: WebSocket) {
     const viewer = viewers.get(socket);
@@ -134,11 +136,9 @@ export async function startAgencia({
       const records = await scan();
       if (stopped) return;
       agents = new Map(records.map(record => [record.agent.id, record]));
-      const snapshot: AgentList = {
-        agents: records.map(record => record.agent),
-        needsCount: records.filter(record => record.agent.status === 'needs').length,
-      };
-      list = JSON.stringify(snapshot);
+      const { running, unloaded } = await saved.list(records);
+      if (stopped) return;
+      list = JSON.stringify(agentList(running, unloaded));
       viewers.forEach((_, socket) => sendList(socket));
       for (const [socket, terminal] of terminals) {
         if (agents.get(terminal.id)?.pane?.pane !== terminal.pane) socket.close();
@@ -176,17 +176,31 @@ export async function startAgencia({
         response.writeHead(200, json).end(JSON.stringify(groups));
         return;
       }
-      if (request.method === 'POST' && path === '/sessions') {
+      const action = /^\/sessions\/(\d+-\d+)\/(unload|reload|remove)$/.exec(path);
+      if (request.method === 'POST' && (path === '/sessions' || action)) {
         if (stopped || !sameOrigin(host, request.headers.origin)) {
           response.writeHead(403).end();
           return;
         }
         try {
-          const started = await startSession(request);
-          response.writeHead(201, json).end(JSON.stringify(started));
+          if (!action) {
+            const started = await startSession(await readStartRequest(request));
+            response.writeHead(201, json).end(JSON.stringify(started));
+          } else {
+            const [, id, kind] = action;
+            if (kind === 'unload') {
+              await saved.unload(id);
+              response.writeHead(204).end();
+            } else {
+              const started = await saved.actOnSaved(id, kind === 'reload' ? 'reload' : 'remove');
+              if (started) response.writeHead(201, json).end(JSON.stringify(started));
+              else response.writeHead(204).end();
+            }
+          }
         } catch (error) {
           const status = error instanceof SessionError ? error.status : 500;
-          const message = error instanceof SessionError ? error.message : 'Could not start the session.';
+          const message = error instanceof SessionError ? error.message :
+            `Could not ${action?.[2] ?? 'start'} the session.`;
           if (status === 413) {
             response.setHeader('Connection', 'close');
             request.resume();

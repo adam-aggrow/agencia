@@ -16,7 +16,11 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
         </button>
       </div>
-      <ul class="list" id="list"></ul>
+      <div class="list" id="list">
+        <ul id="sessions"></ul>
+        <div class="split" id="split" hidden>Other agents</div>
+        <ul id="other" aria-labelledby="split" hidden></ul>
+      </div>
       <p class="list-empty" id="list-empty" hidden>No agents running. Press + to start one, or start one in a terminal.</p>
     </nav>
     <section class="main" id="main" aria-label="Agent terminal">
@@ -24,7 +28,9 @@
         <button class="back" id="back" aria-label="All agents"></button>
         <h1 id="title"></h1>
         <p id="where"></p>
+        <button class="act" id="unload" hidden>Unload</button>
       </header>
+      <p class="action-error" id="unload-error" role="alert"></p>
       <p class="connection" id="connection" role="status" hidden>Connection lost. Trying again…</p>
       <div class="term" id="term" hidden><div id="terminal"></div></div>
       <section class="note" id="note" aria-live="polite" hidden>
@@ -32,6 +38,13 @@
           <h2 id="note-title"></h2>
           <p id="note-detail"></p>
           <p id="outside-tip" hidden>To see it here, start it inside <code>tmux</code> next time.</p>
+          <div id="saved-choices" hidden>
+            <p class="action-error" id="saved-error" role="alert"></p>
+            <div class="choices">
+              <button class="go" id="reload">Reload</button>
+              <button class="act" id="remove">Remove from list</button>
+            </div>
+          </div>
         </div>
       </section>
       <form class="new" id="new" hidden>
@@ -57,6 +70,14 @@
       </div>
     </section>
   </main>
+  <dialog id="ask" aria-labelledby="ask-title" aria-describedby="ask-detail">
+    <h2 id="ask-title"></h2>
+    <p id="ask-detail"></p>
+    <div class="choices">
+      <button class="act" id="cancel-unload" autofocus>Cancel</button>
+      <button class="go" id="confirm-unload">Unload</button>
+    </div>
+  </dialog>
   <template id="row">
     <li>
       <button class="row"><span class="mark" aria-hidden="true"></span><span class="name"></span><span class="age"></span><span class="sub"><span class="status"></span><span class="location"></span></span></button>

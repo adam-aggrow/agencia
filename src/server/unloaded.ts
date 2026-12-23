@@ -113,7 +113,8 @@ export function createUnloadedSessions(
   delete environment.TMUX;
   delete environment.TMUX_PANE;
   const command = (...args: string[]) => runTmux(args, environment);
-  const busy = new Set<string>();
+  // An action others should wait for has a promise. The rest refuse a second action.
+  const busy = new Map<string, Promise<unknown> | undefined>();
   const unloading = new Map<string, AgentRecord>();
   const reopened = new Map<string, StartedSession>();
   let writes: Promise<unknown> = Promise.resolve();
@@ -172,42 +173,47 @@ export function createUnloadedSessions(
     });
   }
 
-  async function whileIdle<T>(id: string, act: () => Promise<T>) {
+  async function whileIdle<T>(id: string, act: () => Promise<T>, brief = false) {
     // Rows in the same tmux session share its name, including while one is being unloaded.
     const session = findAgent(id)?.pane?.session;
     const keys = session ? [id, session] : [id];
+    // Pressing Unload while typing a name saves the name first. Let that brief action finish instead of refusing.
+    for (let action; (action = keys.map(key => busy.get(key)).find(Boolean));) await action;
     if (keys.some(key => busy.has(key))) throw new SessionError('A session action is already in progress.', 409);
-    for (const key of keys) busy.add(key);
+    const action = act();
+    for (const key of keys) busy.set(key, brief ? action.catch(() => undefined) : undefined);
     try {
-      return await act();
+      return await action;
     } finally {
       for (const key of keys) busy.delete(key);
     }
   }
 
-  async function renameSession(id: string, name: string, refresh: () => Promise<void>) {
-    return whileIdle(id, async () => {
-      const gone = () => new SessionError('That session could not be found.', 404);
-      const initial = findAgent(id);
-      if (initial && !initial.pane) throw gone();
-      // Check both kinds of names in the same queue that writes the saved records.
-      await changeSaved(async entries => {
-        const record = entries.find(entry => entry.id === id);
-        // Right after unload, the saved record can be newer than the last running scan.
-        if (record && findAgent(id)) await refresh();
-        const running = findAgent(id);
-        const session = running?.pane?.session;
-        if (!session && (running || !record)) throw gone();
-        if (entries.some(entry => entry.id !== id && entry.name === name)) throw duplicateSessionName(name);
-        if (session) {
-          await renameTmuxSession(session, name, environment);
-          return;
-        }
-        await checkTmuxName(name, environment);
-        return entries.map(entry => entry.id === id ? { ...entry, name } : entry);
-      });
-      await refresh();
+  function renameSession(id: string, name: string, refresh: () => Promise<void>) {
+    return whileIdle(id, () => applyName(id, name, refresh), true);
+  }
+
+  async function applyName(id: string, name: string, refresh: () => Promise<void>) {
+    const gone = () => new SessionError('That session could not be found.', 404);
+    const initial = findAgent(id);
+    if (initial && !initial.pane) throw gone();
+    // Check both kinds of names in the same queue that writes the saved records.
+    await changeSaved(async entries => {
+      const record = entries.find(entry => entry.id === id);
+      // Right after unload, the saved record can be newer than the last running scan.
+      if (record && findAgent(id)) await refresh();
+      const running = findAgent(id);
+      const session = running?.pane?.session;
+      if (!session && (running || !record)) throw gone();
+      if (entries.some(entry => entry.id !== id && entry.name === name)) throw duplicateSessionName(name);
+      if (session) {
+        await renameTmuxSession(session, name, environment);
+        return;
+      }
+      await checkTmuxName(name, environment);
+      return entries.map(entry => entry.id === id ? { ...entry, name } : entry);
     });
+    await refresh();
   }
 
   async function unload(id: string) {

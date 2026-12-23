@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import WebSocket from 'ws';
 import { createAgentScanner, runTmux } from '../src/server/agents.ts';
@@ -279,11 +280,13 @@ test('rename waits for a fresh scan after a scan already in progress', async t =
     await until(async () => (await f.command('list-sessions', '-F', '#{session_name}')) === 'fresh name',
       'The session did not rename while the earlier scan was held.');
     assert.notEqual(list().agents[0]?.name, 'fresh name');
-    assert.equal((await server.action(id, 'unload')).status, 409);
+    const unloading = server.action(id, 'unload');
     release.resolve();
     assert.equal((await renaming).status, 204);
     assert.ok(scans >= 3);
     assert.equal(list().agents[0]?.name, 'fresh name');
+    assert.equal((await unloading).status, 204);
+    assert.equal(JSON.parse(await readFile(f.saved, 'utf8'))[0].name, 'fresh name');
   } finally {
     release.resolve();
   }
@@ -294,8 +297,11 @@ test('unload immediately after rename saves the new name, and an unloaded rename
   const folder = join(f.root, 'original');
   await mkdir(folder);
   const { id } = JSON.parse((await f.post(folder)).body);
-  assert.equal((await f.rename(id, 'before unload')).status, 204);
-  assert.equal((await f.action(id, 'unload')).status, 204);
+  // Pressing Unload while typing a name sends both at once. The delay keeps them in the browser's order.
+  const renamed = f.rename(id, 'before unload');
+  await setTimeout(20);
+  const unloaded = f.action(id, 'unload');
+  assert.deepEqual([(await renamed).status, (await unloaded).status], [204, 204]);
   const [original] = JSON.parse(await readFile(f.saved, 'utf8'));
   assert.equal(original.name, 'before unload');
   original.conversation = 'kept_chat';

@@ -146,6 +146,7 @@ export async function startAgencia({
       for (const [socket, terminal] of terminals) {
         if (agents.get(terminal.id)?.pane?.pane !== terminal.pane) socket.close();
       }
+      void saved.remember(records);
     });
     scans = next.catch(error => {
       console.error('Could not read the agent list.', error);

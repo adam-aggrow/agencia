@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -70,11 +70,81 @@ test('the server orders tmux sessions, newest unloaded sessions, and outside age
     record('23-1', 'idle', 'other'), record('31-1', 'working', 'sessions'), record('22-1', 'needs', 'other'),
     record('21-1', 'needs', 'sessions'), record('24-1', 'idle', 'sessions'),
   ];
-  const store = createUnloadedSessions(() => undefined, async () => assert.fail('Did not request a start'), { home });
+  const store = createUnloadedSessions(() => undefined, async () => assert.fail('Did not request a start'), { home, proc: home });
   const { running, unloaded } = await store.list(records);
   const list = agentList(running, unloaded);
   assert.deepEqual(list.agents.map(agent => agent.id), ['21-1', '31-1', '24-1', '33-1', '32-1', '22-1', '23-1']);
   assert.deepEqual(list.agents.slice(3, 5).map(agent => [agent.group, agent.status, agent.statusSince]),
     [['sessions', 'unloaded', undefined], ['sessions', 'unloaded', undefined]]);
   assert.equal(list.needsCount, 2);
+});
+
+test('remembering tracks changes and only forgets gone processes when systemd answers', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'agencia-remember-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const proc = join(home, 'proc');
+  const saved = join(home, '.local/share/agencia/unloaded.json');
+  const state = join(home, 'state');
+  const checks = join(home, 'checks');
+  const boot = join(proc, 'sys/kernel/random/boot_id');
+  await mkdir(join(boot, '..'), { recursive: true });
+  await writeFile(boot, 'test-boot\n');
+  await writeFile(join(home, 'systemctl'), `#!/bin/bash
+[[ $* = is-system-running ]] || exit 2
+printf 'check\n' >> "$HOME/checks"
+cat "$HOME/state"
+exit 1
+`, { mode: 0o700 });
+  const env = { HOME: home, PATH: `${home}:/usr/bin:/bin` };
+  const store = createUnloadedSessions(() => undefined, async () => assert.fail('Did not request a start'), { home, proc, env });
+  const records: AgentRecord[] = [];
+  for (const pid of [31, 32]) {
+    const number = join(proc, String(pid));
+    await mkdir(number);
+    const fields = Array(20).fill('0');
+    fields[0] = 'S';
+    fields[19] = '123';
+    await writeFile(join(number, 'stat'), `${pid} (grok) ${fields.join(' ')}\n`);
+    records.push({
+      agent: { id: `${pid}-123`, tool: 'Grok Build', name: `Session ${pid}`, detail: 'Task',
+        status: 'running', group: 'sessions', live: true },
+      pane: { pane: `%${pid}`, window: `@${pid}`, session: `$${pid}` },
+      session: { tool: 'grok', name: `Session ${pid}`, folder: home, title: 'Task' },
+    });
+  }
+  const read = async () => JSON.parse(await readFile(saved, 'utf8'));
+  await store.remember(records);
+  assert.deepEqual((await store.list(records)).unloaded, []);
+  const initial = await stat(saved);
+  await store.remember(records);
+  assert.equal((await stat(saved)).ino, initial.ino);
+  records[0].session!.title = 'New title';
+  await store.remember(records);
+  assert.equal((await stat(saved)).ino, initial.ino);
+  await store.remember([]); // tmux returned nothing, but the processes are still here.
+  assert.equal((await stat(saved)).ino, initial.ino);
+  assert.deepEqual((await store.list([])).unloaded, []);
+  await assert.rejects(readFile(checks), { code: 'ENOENT' });
+  for (const action of ['remove', 'reload'] as const) {
+    await assert.rejects(store.actOnSaved(records[0].agent.id, action), { status: 404 });
+  }
+
+  records[1].session!.name = 'Renamed';
+  await store.remember(records);
+  assert.deepEqual((await read()).map(({ name, title }: { name: string; title: string }) => [name, title]),
+    [['Session 31', 'New title'], ['Renamed', 'Task']]);
+
+  await rm(join(proc, '31'), { recursive: true });
+  // The second process number was reused.
+  const statFile = join(proc, '32/stat');
+  await writeFile(statFile, (await readFile(statFile, 'utf8')).replace(/123\n$/, '456\n'));
+  for (const output of ['stopping\n', '']) {
+    await writeFile(state, output);
+    await store.remember([]);
+    assert.equal((await read()).length, 2);
+  }
+  await writeFile(state, 'degraded\n');
+  await store.remember([]);
+  assert.deepEqual(await read(), []);
+  assert.equal(await readFile(checks, 'utf8'), 'check\ncheck\ncheck\n');
 });

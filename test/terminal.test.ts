@@ -29,7 +29,7 @@ test('the linked client shows and types into the selected pane and leaves the de
       pane: { session, window, pane },
     }],
     getTailnet: async () => undefined,
-    sessions: { home: root },
+    sessions: { home: root, proc: root },
     assets: new Map(),
     bind: async server => {
       server.listen(path);

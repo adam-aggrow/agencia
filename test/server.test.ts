@@ -22,7 +22,7 @@ test('HTTP and WebSocket access checks use only the allowed hosts and same origi
   const service = await startAgencia({
     scan: async () => records,
     getTailnet: async () => ({ address: '100.85.10.11', names: ['test-box.example.ts.net', 'test-box'] }),
-    bind, assets: await loadAssets(), sessions: { home: directory },
+    bind, assets: await loadAssets(), sessions: { home: directory, proc: directory },
   });
   t.after(async () => {
     service.close();
@@ -91,7 +91,7 @@ test('an unavailable or invalid Tailscale address leaves loopback as the only li
   for (const tailnet of [undefined, { address: '0.0.0.0', names: [] }, { address: '192.168.1.1', names: [] }]) {
     const addresses: string[] = [];
     const service = await startAgencia({
-      scan: async () => [], getTailnet: async () => tailnet, assets: new Map(), sessions: { home },
+      scan: async () => [], getTailnet: async () => tailnet, assets: new Map(), sessions: { home, proc: home },
       bind: async (_server, host) => { addresses.push(host); },
     });
     try {

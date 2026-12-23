@@ -1,22 +1,31 @@
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readdir, readFile, readlink, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import { tools, type Agent, type StartedSession } from '../shared/messages.ts';
 import { displayedSession, paneDetails, readProcess, runTmux, type AgentRecord } from './agents.ts';
+import { createConversationFinder } from './conversations.ts';
 import {
-  checkTmuxName, duplicateSessionName, renameTmuxSession, resumeFlags, SessionError, validConversationId,
+  checkTmuxName, duplicateSessionName, renameTmuxSession, SessionError, validConversationId,
   type createSessionStarter,
 } from './sessions.ts';
+
+export { conversationOnDisk } from './conversations.ts';
 
 type Session = NonNullable<AgentRecord['session']>;
 interface SavedSession extends Session {
   id: string;
   savedAt: number;
   conversation?: string;
+  boot?: string;
 }
 
+const exec = promisify(execFile);
+// A slow or unavailable systemd should leave the records alone for the next scan.
+const systemStateTimeout = 1_000;
 // The measured agents quit in under three seconds. Leave a slow one running after ten.
 const stopTimeout = 10_000;
 // Let tmux process terminal output between checks without a tight loop.
@@ -30,64 +39,14 @@ const exitHistory = '-12';
 
 function isSavedSession(entry: unknown): entry is SavedSession {
   if (!entry || typeof entry !== 'object') return false;
-  const { id, tool, folder, name, title, savedAt, conversation } = entry as Partial<SavedSession>;
+  const { id, tool, folder, name, title, savedAt, conversation, boot } = entry as Partial<SavedSession>;
   return typeof id === 'string' && /^\d+-\d+$/.test(id) &&
     typeof tool === 'string' && Object.hasOwn(tools, tool) &&
     typeof folder === 'string' && !folder.includes('\0') && isAbsolute(folder) &&
     typeof name === 'string' && name.length > 0 && !name.includes('\0') &&
     typeof title === 'string' && Number.isFinite(savedAt) &&
-    (conversation === undefined || validConversationId(conversation));
-}
-
-async function readAgentJson(path: string): Promise<unknown> {
-  try {
-    return JSON.parse(await readFile(path, 'utf8'));
-  } catch {
-    return undefined;
-  }
-}
-
-export async function conversationOnDisk(tool: Session['tool'], home: string, proc: string, pid: number, start: string) {
-  if (tool === 'claude') {
-    const session = await readAgentJson(join(home, '.claude', 'sessions', `${pid}.json`));
-    const id = session && typeof session === 'object' && 'sessionId' in session ? session.sessionId : undefined;
-    if (!validConversationId(id)) return;
-    const projects = join(home, '.claude', 'projects');
-    const folders = await readdir(projects, { withFileTypes: true }).catch(() => []);
-    for (const folder of folders) {
-      if (!folder.isDirectory()) continue;
-      const log = await stat(join(projects, folder.name, `${id}.jsonl`)).catch(() => undefined);
-      if (log?.isFile()) return id;
-    }
-  } else if (tool === 'grok') {
-    const file = await readAgentJson(join(home, '.grok', 'active_sessions.json'));
-    const sessions = file && typeof file === 'object' && 'sessions' in file ? file.sessions : file;
-    if (!sessions || typeof sessions !== 'object') return;
-    for (const entry of Object.values(sessions)) {
-      if (!entry || typeof entry !== 'object') continue;
-      const session = entry as { pid?: unknown; pid_start?: unknown; session_id?: unknown };
-      const tick = session?.pid_start;
-      if ((session.pid === pid || session.pid === String(pid)) &&
-        (tick === start || (Number.isSafeInteger(tick) && String(tick) === start)) &&
-        validConversationId(session.session_id)) return session.session_id;
-    }
-  } else if (tool === 'agy') {
-    const fd = join(proc, String(pid), 'fd');
-    const directory = join(home, '.gemini', 'antigravity-cli', 'conversations');
-    for (const name of await readdir(fd).catch(() => [])) {
-      const target = await readlink(join(fd, name)).catch(() => '');
-      if (dirname(target) !== directory || !target.endsWith('.db')) continue;
-      const id = basename(target, '.db');
-      if (validConversationId(id)) return id;
-    }
-  }
-}
-
-async function reopenedConversation(tool: Session['tool'], proc: string, pid: number) {
-  const args = (await readFile(join(proc, String(pid), 'cmdline'), 'utf8').catch(() => '')).split('\0');
-  const flag = args.indexOf(resumeFlags[tool]);
-  const id = flag < 0 ? undefined : args[flag + 1];
-  if (validConversationId(id)) return id;
+    (conversation === undefined || validConversationId(conversation)) &&
+    (boot === undefined || (typeof boot === 'string' && boot.length > 0));
 }
 
 export function printedConversation(tool: 'codex' | 'opencode', screen: string, before: string[]) {
@@ -113,12 +72,26 @@ export function createUnloadedSessions(
   delete environment.TMUX;
   delete environment.TMUX_PANE;
   const command = (...args: string[]) => runTmux(args, environment);
+  const bootId = readFile(join(proc, 'sys/kernel/random/boot_id'), 'utf8')
+    .then(boot => boot.trim() || undefined, () => undefined);
+  const conversations = createConversationFinder(home, proc);
   // An action others should wait for has a promise. The rest refuse a second action.
   const busy = new Map<string, Promise<unknown> | undefined>();
   const unloading = new Map<string, AgentRecord>();
   const reopened = new Map<string, StartedSession>();
   let writes: Promise<unknown> = Promise.resolve();
   let reportedDamage = false;
+  let reportedWriteFailure = false;
+
+  function isUnloaded(entry: SavedSession, boot: string | undefined) {
+    return entry.boot === undefined || (boot !== undefined && entry.boot !== boot);
+  }
+
+  async function sameProcess(id: string, tool?: Session['tool']) {
+    const [number, start] = id.split('-');
+    const current = await readProcess(proc, Number(number));
+    return current !== undefined && current.start.toString() === start && (tool === undefined || current.name === tool);
+  }
 
   async function readSaved(): Promise<SavedSession[] | undefined> {
     try {
@@ -146,18 +119,24 @@ export function createUnloadedSessions(
     return entries;
   }
 
-  function changeSaved(change: (entries: SavedSession[]) => SavedSession[] | undefined | Promise<SavedSession[] | undefined>) {
+  function changeSaved(change: (entries: SavedSession[]) => SavedSession[] | undefined | Promise<SavedSession[] | undefined>,
+    remembering = false,
+  ) {
     const write = writes.then(async () => {
-      const entries = await change(await checkedSaved());
+      const saved = remembering ? await readSaved() : await checkedSaved();
+      if (!saved) return;
+      const entries = await change(saved);
       if (!entries) return;
       const temp = `${file}.${randomUUID()}.tmp`;
       try {
         await mkdir(dirname(file), { recursive: true, mode: 0o700 });
         await writeFile(temp, JSON.stringify(entries) + '\n', { mode: 0o600, flag: 'wx' });
         await rename(temp, file);
+        reportedWriteFailure = false;
       } catch (error) {
         await rm(temp, { force: true }).catch(() => undefined);
-        console.error('Could not save unloaded sessions.', error);
+        if (!remembering || !reportedWriteFailure) console.error('Could not save unloaded sessions.', error);
+        reportedWriteFailure = true;
         throw new SessionError('Could not save unloaded sessions.', 500);
       }
     });
@@ -171,6 +150,46 @@ export function createUnloadedSessions(
       if (entry) remaining.push(entry);
       return remaining;
     });
+  }
+
+  function remember(records: AgentRecord[]) {
+    const present = new Set(records.map(({ agent }) => agent.id));
+    const idle = ({ agent, pane }: AgentRecord) =>
+      Boolean(pane && !busy.has(agent.id) && !busy.has(pane.session));
+    const candidates = records.filter(record => record.session && idle(record));
+    return changeSaved(async entries => {
+      const boot = await bootId;
+      if (!boot) return;
+      conversations.forgetExcept(present);
+      const next = new Map(entries.map(entry => [entry.id, entry]));
+      let changed = false;
+      for (const record of candidates) {
+        const id = record.agent.id;
+        const session = record.session!;
+        const before = next.get(id);
+        // An unload may have finished since this scan. Check the record and the process before adding it.
+        if (!idle(record) || (before && before.boot !== boot) ||
+          (!before && !await sameProcess(id, session.tool).catch(() => false))) continue;
+        const conversation = await conversations.find(record);
+        if (!idle(record)) continue;
+        changed ||= !before || before.name !== session.name || before.folder !== session.folder ||
+          before.conversation !== conversation;
+        next.set(id, { ...session, id, conversation, boot, savedAt: before?.savedAt ?? Date.now() });
+      }
+      const ended = await Promise.all(entries.filter(entry =>
+        entry.boot === boot && !present.has(entry.id) && !busy.has(entry.id),
+      ).map(async entry => (await sameProcess(entry.id).catch(() => true)) ? undefined : entry.id));
+      if (ended.some(Boolean)) {
+        const state = await exec('systemctl', ['is-system-running'], { env: environment, timeout: systemStateTimeout })
+          .then(result => result.stdout, (error: { stdout?: string; killed?: boolean }) => error.killed ? '' : error.stdout);
+        if (state?.trim() && state.trim() !== 'stopping') {
+          for (const id of ended) {
+            if (id && !busy.has(id)) changed = next.delete(id) || changed;
+          }
+        }
+      }
+      if (changed) return [...next.values()];
+    }, true).catch(() => undefined);
   }
 
   async function whileIdle<T>(id: string, act: () => Promise<T>, brief = false) {
@@ -199,13 +218,15 @@ export function createUnloadedSessions(
     if (initial && !initial.pane) throw gone();
     // Check both kinds of names in the same queue that writes the saved records.
     await changeSaved(async entries => {
-      const record = entries.find(entry => entry.id === id);
+      const boot = await bootId;
+      const unloaded = entries.filter(entry => isUnloaded(entry, boot));
+      const record = unloaded.find(entry => entry.id === id);
       // Right after unload, the saved record can be newer than the last running scan.
       if (record && findAgent(id)) await refresh();
       const running = findAgent(id);
       const session = running?.pane?.session;
       if (!session && (running || !record)) throw gone();
-      if (entries.some(entry => entry.id !== id && entry.name === name)) throw duplicateSessionName(name);
+      if (unloaded.some(entry => entry.id !== id && entry.name === name)) throw duplicateSessionName(name);
       if (session) {
         await renameTmuxSession(session, name, environment);
         return;
@@ -225,12 +246,8 @@ export function createUnloadedSessions(
       if (!session) throw new SessionError('Could not read the session folder.', 400);
       await checkedSaved();
 
-      const [number, start] = id.split('-');
-      const pid = Number(number);
-      const sameProcess = async () => {
-        const current = await readProcess(proc, pid);
-        return current?.name === session.tool && current.start.toString() === start;
-      };
+      const pid = Number(id.split('-')[0]);
+      const stillRunning = () => sameProcess(id, session.tool);
       const target = ['-t', pane.pane];
       const capture = () => command('capture-pane', '-p', '-J', '-S', exitHistory, ...target);
       const tool = session.tool;
@@ -238,7 +255,7 @@ export function createUnloadedSessions(
       const saved: SavedSession = { ...session, id, savedAt: Date.now() };
       const ended = () => new SessionError('That agent has already ended.', 404);
 
-      if (!await sameProcess()) throw ended();
+      if (!await stillRunning()) throw ended();
       const previous = (await command('show-options', '-pqv', ...target, 'remain-on-exit')).trim();
       const kept = await command('set-option', '-p', ...target, 'remain-on-exit', 'on',
         ';', 'show-options', '-pqv', ...target, 'remain-on-exit');
@@ -251,17 +268,16 @@ export function createUnloadedSessions(
       let timedOut = false;
       try {
         const before = printed ? await Promise.all([capture(), command('capture-pane', '-apqJ', ...target)]) : [];
-        // An agent still asking whether to trust the folder doesn't report the conversation it was given.
-        const given = await reopenedConversation(tool, proc, pid);
+        const conversation = await conversations.find(record);
         if (!printed) {
-          saved.conversation = await conversationOnDisk(tool, home, proc, pid, start) ?? given;
+          saved.conversation = conversation;
           await replaceSaved(id, saved);
           wrote = true;
         }
 
         const deadline = performance.now() + stopTimeout;
         if (tool !== 'codex') {
-          if (!await sameProcess()) throw ended();
+          if (!await stillRunning()) throw ended();
           try {
             process.kill(pid, 'SIGTERM');
             requested = true;
@@ -273,7 +289,7 @@ export function createUnloadedSessions(
         let escaped = false;
         let interruptAfter = 0;
         let closedCommands = false;
-        while (performance.now() < deadline && await sameProcess()) {
+        while (performance.now() < deadline && await stillRunning()) {
           if (tool === 'codex') {
             const { status } = await paneDetails(tool, basename(session.folder), pane, command);
             const key = !escaped && (status === 'needs' || status === 'working') ? 'Escape'
@@ -287,7 +303,7 @@ export function createUnloadedSessions(
               await command('send-keys', ...target, 'Enter');
               closedCommands = true;
               interruptAfter = performance.now() + interruptInterval;
-            } else if (key && await sameProcess()) {
+            } else if (key && await stillRunning()) {
               await command('send-keys', ...target, key);
               requested = true;
               if (key === 'Escape') escaped = true;
@@ -296,7 +312,7 @@ export function createUnloadedSessions(
           }
           await setTimeout(pollInterval);
         }
-        timedOut = await sameProcess();
+        timedOut = await stillRunning();
         if (timedOut) throw new SessionError('The agent did not quit within 10 seconds.', 409);
         if (!requested) throw ended();
         stopped = true;
@@ -304,7 +320,7 @@ export function createUnloadedSessions(
         if (printed) {
           // The process can vanish just before tmux has read its final output.
           await setTimeout(pollInterval);
-          saved.conversation = printedConversation(tool, await capture(), before) ?? given;
+          saved.conversation = printedConversation(tool, await capture(), before) ?? conversation;
           await replaceSaved(id, saved);
           wrote = true;
         }
@@ -315,7 +331,10 @@ export function createUnloadedSessions(
             if (previous) await command('set-option', '-p', ...target, 'remain-on-exit', previous);
             else await command('set-option', '-pu', ...target, 'remain-on-exit');
           }
-          if (wrote && (!requested || timedOut)) await replaceSaved(id);
+          if (wrote && (!requested || timedOut)) {
+            const boot = await bootId;
+            await replaceSaved(id, boot && (timedOut || await stillRunning()) ? { ...saved, boot } : undefined);
+          }
         } finally {
           unloading.delete(id);
         }
@@ -326,7 +345,9 @@ export function createUnloadedSessions(
   async function actOnSaved(id: string, action: 'reload' | 'remove') {
     return whileIdle(id, async () => {
       const record = (await checkedSaved()).find(entry => entry.id === id);
-      if (!record || findAgent(id)) throw new SessionError('That session is no longer unloaded.', 404);
+      if (!record || !isUnloaded(record, await bootId) || findAgent(id)) {
+        throw new SessionError('That session is no longer unloaded.', 404);
+      }
       let started: StartedSession | undefined;
       if (action === 'reload') {
         // If forgetting the record failed, retry that write while the first agent is still running.
@@ -342,9 +363,10 @@ export function createUnloadedSessions(
 
   async function list(records: AgentRecord[]) {
     const saved = await readSaved() ?? [];
+    const boot = await bootId;
     const present = new Set(records.map(({ agent }) => agent.id));
     const running = [...records, ...Array.from(unloading.values()).filter(({ agent }) => !present.has(agent.id))];
-    const unloaded: Agent[] = saved.filter(entry => !present.has(entry.id) && !unloading.has(entry.id))
+    const unloaded: Agent[] = saved.filter(entry => isUnloaded(entry, boot) && !present.has(entry.id) && !unloading.has(entry.id))
       .reverse().sort((a, b) => b.savedAt - a.savedAt).map(entry => ({
         id: entry.id, tool: tools[entry.tool], ...displayedSession(entry.name, entry.title, basename(entry.folder) || '/'),
         status: 'unloaded', live: false, group: 'sessions', hasConversation: Boolean(entry.conversation),
@@ -352,5 +374,5 @@ export function createUnloadedSessions(
     return { running, unloaded };
   }
 
-  return { list, unload, actOnSaved, renameSession };
+  return { list, remember, unload, actOnSaved, renameSession };
 }

@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import WebSocket from 'ws';
@@ -45,7 +46,7 @@ test('folder requests filter and group paths under a temporary home', async t =>
   await symlink(join(home, 'Projects', 'Alpha'), join(home, 'Workspaces', 'Alpha link'));
   await symlink(join(home, 'gone'), join(home, 'Projects', 'broken-link'));
   const service = await startAgencia({
-    assets: new Map(), sessions: { home }, scan: async () => [], getTailnet: async () => undefined,
+    assets: new Map(), sessions: { home, proc: home }, scan: async () => [], getTailnet: async () => undefined,
     bind: async server => {
       server.listen(path);
       await once(server, 'listening');
@@ -78,11 +79,18 @@ async function sessionsFixture(t: TestContext, cold = false) {
   const scopeLog = join(f.root, 'scope.log');
   const saved = join(f.root, '.local/share/agencia/unloaded.json');
   await mkdir(proc);
+  const boot = join(proc, 'sys/kernel/random/boot_id');
+  await mkdir(join(boot, '..'), { recursive: true });
+  await writeFile(boot, 'test-boot-one\n');
+  await writeFile(join(f.bin, 'systemctl'), '#!/bin/bash\n[[ $* = is-system-running ]] || exit 1\nprintf "degraded\\n"\nexit 1\n',
+    { mode: 0o700 });
+  const readSaved = async () => JSON.parse(await readFile(saved, 'utf8')) as { id: string; boot?: string; conversation?: string }[];
   await writeFile(join(f.root, '.bashrc'), `export AGENCIA_TEST_BASHRC=loaded
 codex() { printf 'Fake agent failed to open\\n'; return 7; }
 grok() { printf 'Fake agent exited cleanly\\n'; }
 `);
   await writeFile(join(f.bin, 'claude'), `#!/bin/bash
+trap 'exit 0' TERM
 printf '%s\\0' "$PWD" "$AGENCIA_TEST_BASHRC" "$@" > "$HOME/agent-$$"
 ln -s "/proc/$$" "$HOME/proc/$$"
 IFS= read -r
@@ -146,7 +154,7 @@ exec "$@"
     assert.equal(await readFile(join(f.root, `agent-${pid}`), 'utf8'), [folder, 'loaded', ...args, ''].join('\0'));
     return record.agent.name;
   }
-  return { ...f, ...server, proc, saved, scopeLog, post, started, startServer, scan };
+  return { ...f, ...server, proc, boot, saved, readSaved, scopeLog, post, started, startServer, scan };
 }
 
 test('starts in the selected folder, scopes the command, and gives simultaneous sessions distinct names', async t => {
@@ -361,7 +369,7 @@ test('unload saves the title and conversation, keeps the other window, and reloa
   assert.notEqual(newId, id);
   await until(() => list().agents.length === 1 && list().agents[0]?.id === newId,
     'The reloaded row did not replace the saved row.');
-  assert.deepEqual(JSON.parse(await readFile(f.saved, 'utf8')), []);
+  assert.deepEqual((await f.readSaved()).filter(entry => !entry.boot), []);
   assert.equal(await readFile(join(f.root, '.claude/projects/project/chat_A-1.jsonl'), 'utf8'), '{}\n');
 });
 
@@ -434,7 +442,7 @@ done
   assert.equal(JSON.parse(await readFile(f.saved, 'utf8'))[0].conversation, 'given_chat');
 });
 
-test('a SIGTERM timeout leaves the agent running, restores its pane option and forgets the record', async t => {
+test('a SIGTERM timeout leaves the agent running and remembered, and restores its pane option', async t => {
   const f = await sessionsFixture(t);
   const list = await f.watch();
   await writeFile(join(f.bin, 'grok'), `#!/bin/bash
@@ -448,14 +456,14 @@ while IFS= read -r line; do :; done
   await until(() => list().agents[0]?.tool === 'Grok Build', 'The fake Grok session did not appear.');
   const id = list().agents[0].id;
   const stopping = f.action(id, 'unload');
-  await until(async () => (await readFile(f.saved, 'utf8').catch(() => '')).includes(id),
+  await until(async () => (await f.readSaved().catch(() => [])).some(entry => entry.id === id && !entry.boot),
     'The pre-stop record was not written.');
   assert.equal(list().agents[0]?.status, 'running');
   assert.equal((await f.rename(id, 'racing')).status, 409);
   const result = await stopping;
   assert.equal(result.status, 409);
   assert.match(result.body, /did not quit within 10 seconds/);
-  assert.deepEqual(JSON.parse(await readFile(f.saved, 'utf8')), []);
+  assert.deepEqual((await f.readSaved()).map(({ id, boot }) => ({ id, boot })), [{ id, boot: 'test-boot-one' }]);
   assert.equal(await f.command('show-options', '-pqv', '-t', pane, 'remain-on-exit'), 'failed');
   assert.equal(await f.command('display-message', '-p', '-t', pane, '#{pane_dead}'), '0');
 });
@@ -476,7 +484,7 @@ test('missing folders and failed reloads keep their records, and remove forgets 
   assert.deepEqual(JSON.parse(await readFile(f.saved, 'utf8')), [missing, failure, fresh]);
   assert.equal(await f.started(await f.action(fresh.id, 'reload'), f.root), 'saved');
   assert.equal((await f.action(failure.id, 'remove')).status, 204);
-  assert.deepEqual(JSON.parse(await readFile(f.saved, 'utf8')), [missing]);
+  assert.deepEqual((await f.readSaved()).filter(entry => !entry.boot), [missing]);
 });
 
 test('action requests reject disallowed origins, hosts, unknown ids and agents outside tmux', async t => {
@@ -489,7 +497,9 @@ test('action requests reject disallowed origins, hosts, unknown ids and agents o
   const away = list().agents.find(agent => agent.group === 'other')!.id;
   const saved = { id: '31-11', folder: f.root, tool: 'claude', name: 'saved', title: 'Task', savedAt: 1 };
   await mkdir(join(f.saved, '..'), { recursive: true });
-  const original = JSON.stringify([saved]);
+  await until(async () => (await f.readSaved().catch(() => [])).some(entry => entry.id === id),
+    'The running agent was not remembered.');
+  const original = JSON.stringify([saved, ...await f.readSaved()]);
   await writeFile(f.saved, original);
   const forbidden: Record<string, string>[] = [
     { Host: 'wrong.example', Origin: 'http://wrong.example' },
@@ -540,9 +550,24 @@ test('an unreadable saved record or unsafe id is left alone and prevents any unl
 test('OpenCode prints its resume command on SIGTERM and the starter receives resume ids as arguments', async t => {
   const f = await sessionsFixture(t);
   await writeFile(join(f.root, '.bashrc'), 'export AGENCIA_TEST_BASHRC=loaded\n');
+  const quiet = join(f.root, 'quiet');
+  const database = join(f.root, '.local/share/opencode/opencode.db');
+  await mkdir(quiet);
+  await mkdir(join(database, '..'), { recursive: true });
+  const db = new DatabaseSync(database);
+  try {
+    db.exec('CREATE TABLE session (id TEXT, parent_id TEXT, directory TEXT, title TEXT, time_updated INTEGER)');
+    const insert = db.prepare("INSERT INTO session VALUES (?, NULL, ?, 'Task', 1)");
+    insert.run('on_disk', f.root);
+    insert.run('quiet_chat', quiet);
+  } finally {
+    db.close();
+  }
+  const originalDb = await readFile(database);
   for (const tool of ['codex', 'grok', 'agy', 'opencode']) {
     await writeFile(join(f.bin, tool), `#!/bin/bash
-trap 'printf "opencode -s saved_open\\n"; exit' TERM
+trap 'if [[ "$PWD" == "$HOME" ]]; then printf "opencode -s saved_open\\n"; fi; exit' TERM
+printf '\\033]2;OC | Task\\007'
 printf '%s\\0' "$PWD" "$AGENCIA_TEST_BASHRC" "$@" > "$HOME/agent-$$"
 ln -s "/proc/$$" "$HOME/proc/$$"
 IFS= read -r
@@ -551,6 +576,8 @@ IFS= read -r
   const open = await f.post(f.root, 'opencode');
   assert.equal(open.status, 201, open.body);
   const { id } = JSON.parse(open.body);
+  await until(async () => (await f.readSaved().catch(() => [])).some(entry =>
+    entry.id === id && entry.conversation === 'on_disk'), 'The OpenCode conversation was not remembered.');
   assert.equal((await f.action(id, 'unload')).status, 204);
   const [saved] = JSON.parse(await readFile(f.saved, 'utf8'));
   assert.equal(saved.conversation, 'saved_open');
@@ -569,10 +596,80 @@ IFS= read -r
     const resumed = await f.action(entry.id, 'reload');
     assert.equal(await f.started(resumed, f.root, tools[index][1], entry.conversation), entry.name);
   }));
-  assert.deepEqual(JSON.parse(await readFile(f.saved, 'utf8')), []);
+  assert.deepEqual((await f.readSaved()).filter(entry => !entry.boot), []);
   const shellArgs = (await readFile(f.scopeLog, 'utf8')).split('\0');
   const script = shellArgs[shellArgs.indexOf('-ic') + 1];
   assert.match(script, /^"\$@"/);
   assert.doesNotMatch(script, /saved_/);
   assert.match(shellArgs[shellArgs.indexOf('-ic') + 5], /^saved_/);
+
+  const silent = await f.post(quiet, 'opencode');
+  assert.equal(silent.status, 201, silent.body);
+  const silentId = JSON.parse(silent.body).id;
+  assert.equal((await f.action(silentId, 'unload')).status, 204);
+  assert.equal((await f.readSaved()).find(entry => entry.id === silentId)?.conversation, 'quiet_chat');
+  assert.deepEqual(await readFile(database), originalDb);
+});
+
+test('an Agencia restart forgets a finished agent, and a new boot offers the other sessions for reload', async t => {
+  const f = await sessionsFixture(t);
+  const legacy = { id: '31-11', folder: f.root, tool: 'claude', name: 'legacy', title: 'Task', savedAt: 1 };
+  await mkdir(join(f.saved, '..'), { recursive: true });
+  await writeFile(f.saved, JSON.stringify([legacy]));
+  await mkdir(join(f.root, '.claude/sessions'), { recursive: true });
+  const project = join(f.root, '.claude/projects/project');
+  await mkdir(project, { recursive: true });
+
+  const running: { id: string; pid: number; name: string; folder: string; conversation: string }[] = [];
+  for (const name of ['first', 'second', 'finished']) {
+    const folder = join(f.root, name);
+    await mkdir(folder);
+    const response = await f.post(folder);
+    assert.equal(response.status, 201, response.body);
+    const { id } = JSON.parse(response.body);
+    const pid = Number(id.split('-')[0]);
+    const conversation = `chat_${name}`;
+    await writeFile(join(f.root, '.claude/sessions', `${pid}.json`), JSON.stringify({ sessionId: conversation }));
+    await writeFile(join(project, `${conversation}.jsonl`), '{}\n');
+    running.push({ id, pid, name, folder, conversation });
+  }
+  await until(async () => {
+    const saved = await f.readSaved();
+    return running.every(({ id, conversation }) =>
+      saved.some(entry => entry.id === id && entry.boot === 'test-boot-one' && entry.conversation === conversation));
+  }, 'The sessions and their conversations were not remembered.');
+  f.close();
+  const [first, second, finished] = running;
+  process.kill(finished.pid, 'SIGTERM');
+  await until(async () => !(await f.scan()).some(({ agent }) => agent.id === finished.id),
+    'The finished fake agent was still running.');
+
+  const sameBoot = await f.startServer();
+  const inSameBoot = await sameBoot.watch();
+  assert.deepEqual(inSameBoot().agents.map(({ name, status }) => [name, status]),
+    [['first', 'running'], ['second', 'running'], ['legacy', 'unloaded']]);
+  await until(async () => !(await f.readSaved()).some(entry => entry.id === finished.id),
+    'The session that ended while Agencia was closed was not forgotten.');
+  for (const kind of ['reload', 'remove']) assert.equal((await sameBoot.action(first.id, kind)).status, 404);
+
+  assert.equal((await sameBoot.rename(first.id, 'temporary')).status, 204);
+  assert.equal((await sameBoot.rename(first.id, 'first')).status, 204);
+  sameBoot.close();
+  for (const { pid } of [first, second]) process.kill(pid, 'SIGTERM');
+  await until(async () => !(await f.scan()).length, 'The fake agents did not exit.');
+  await until(async () => (await f.command('list-sessions')) === '', 'The fake tmux sessions did not close.');
+  await writeFile(f.boot, 'test-boot-two\n');
+
+  const newBoot = await f.startServer();
+  const afterBoot = await newBoot.watch();
+  assert.deepEqual(afterBoot().agents.map(({ name, status }) => [name, status]).sort(),
+    [['first', 'unloaded'], ['legacy', 'unloaded'], ['second', 'unloaded']]);
+  assert.equal(await f.command('list-sessions'), '', 'An agent started without Reload.');
+  assert.equal((await newBoot.rename(second.id, 'renamed')).status, 204);
+  for (const { id, name, folder, conversation } of [first, second]) {
+    assert.equal(await f.started(await newBoot.action(id, 'reload'), folder, '--resume', conversation),
+      name === second.name ? 'renamed' : name);
+  }
+  assert.equal((await newBoot.action(legacy.id, 'remove')).status, 204);
+  assert.deepEqual((await f.readSaved()).filter(entry => entry.boot !== 'test-boot-two'), []);
 });

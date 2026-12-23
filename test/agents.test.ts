@@ -120,6 +120,7 @@ test('Codex titles, priorities and first observed status age', async t => {
   f.titles.set('%2', '⠧ Approve creating probe2.txt | codex');
   let [, { agent }] = await f.scan();
   assert.equal(agent.name, 'Approve creating probe2.txt');
+  assert.equal((await f.scan())[1].conversationTitle, 'Approve creating probe2.txt');
   assert.equal(agent.status, 'working');
   assert.equal(agent.statusSince, undefined);
 
@@ -128,6 +129,7 @@ test('Codex titles, priorities and first observed status age', async t => {
   const pending = await f.scan();
   assert.deepEqual(pending.map(({ agent }) => agent.status), ['needs', 'running']);
   assert.equal(pending[0].agent.name, 'Approve creating probe2.txt');
+  assert.equal(pending[0].conversationTitle, 'Approve creating probe2.txt');
   assert.equal(pending[1].agent.name, 'showcraft');
   assert.equal(pending[0].agent.statusSince, 12_000);
 
@@ -150,6 +152,21 @@ test('Codex titles, priorities and first observed status age', async t => {
   [, { agent }] = await f.scan();
   assert.equal(agent.status, 'running');
   assert.equal(agent.name, 'codex');
+  f.titles.set('%2', 'codex');
+  assert.equal((await f.scan())[1].conversationTitle, '');
+});
+
+test('OpenCode supplies the conversation title while keeping its existing list name', async t => {
+  const f = await fixture(t);
+  await f.process(42, 'opencode', 1, 8, 'project');
+  f.panes.push('$1\t@1\t%1\t/dev/pts/1\tnamed');
+  f.titles.set('%1', 'OC | My conversation...');
+  const [record] = await f.scan();
+  assert.equal(record.conversationTitle, 'My conversation...');
+  assert.equal(record.agent.name, 'named');
+  assert.equal(record.agent.detail, 'project');
+  f.titles.set('%1', 'OpenCode');
+  assert.equal((await f.scan())[0].conversationTitle, '');
 });
 
 test('Antigravity resolves the title before looking at the last non-empty line', async t => {

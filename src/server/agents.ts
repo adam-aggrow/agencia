@@ -23,6 +23,7 @@ export interface AgentRecord {
   agent: Agent;
   pane?: Pane;
   session?: { tool: Tool; folder: string; name: string; title: string };
+  conversationTitle?: string;
 }
 
 const exec = promisify(execFile);
@@ -98,6 +99,7 @@ interface StatusDetails {
   status: RunningStatus;
   name?: string;
   statusSince?: number;
+  conversationTitle?: string;
 }
 
 async function claudeDetails(file: string): Promise<StatusDetails> {
@@ -122,11 +124,16 @@ export async function paneDetails(tool: 'codex' | 'agy', folder: string, pane: P
     if (!title) return { status: 'running' };
     const spinner = /^[\u2800-\u28ff]+/u;
     const needs = title.includes('Action Required');
-    const parts = title.replace(spinner, '').split('|').map(part => part.trim())
+    const text = title.replace(spinner, '').trim();
+    const conversation = text.replace(/^\[[^\]]*\] Action Required\s*\|\s*/, '');
+    const suffix = ` | ${folder}`;
+    const conversationTitle = conversation === folder ? '' :
+      conversation.endsWith(suffix) ? conversation.slice(0, -suffix.length) : undefined;
+    const parts = text.split('|').map(part => part.trim())
       // Before Codex sets a title, tmux shows the computer's name.
       .filter(part => part && !part.includes('Action Required') && part !== hostname());
     if (parts.at(-1) === folder) parts.pop();
-    return { name: parts.join(' | '), status: needs ? 'needs' : spinner.test(title) ? 'working' : 'idle' };
+    return { name: parts.join(' | '), conversationTitle, status: needs ? 'needs' : spinner.test(title) ? 'working' : 'idle' };
   }
 
   const name = title.match(/Antigravity CLI ·\s*(.*)/u)?.[1];
@@ -204,6 +211,10 @@ export function createAgentScanner({
         if (before && details.status !== 'running') {
           details.statusSince = before.status === details.status ? before.statusSince : observedAt;
         }
+      } else if (pane && tool === 'opencode') {
+        const title = await command('display-message', '-p', '-t', pane.pane, '#{pane_title}');
+        if (title.trim() === 'OpenCode') details.conversationTitle = '';
+        else details.conversationTitle = /^OC \| (.*)\n?$/.exec(title)?.[1];
       }
       const title = details.name || folder;
       const agent: Agent = {
@@ -211,7 +222,7 @@ export function createAgentScanner({
         status: details.status, statusSince: details.statusSince, live: Boolean(pane), group: pane ? 'sessions' : 'other',
       };
       const session = cwd && sessionName ? { tool, folder: cwd, name: sessionName, title } : undefined;
-      return { agent, pane, session };
+      return { agent, pane, session, conversationTitle: details.conversationTitle };
     }));
 
     previous = new Map(found.map(({ agent }) => [agent.id, agent]));

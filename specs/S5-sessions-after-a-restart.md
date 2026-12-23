@@ -27,8 +27,8 @@ Rules apply:
 - Adam wants to bring his sessions back after the machine restarts.
 - Today only unloaded sessions are saved. A session still running at a reboot leaves the list.
 - **Measured on 2026-12-23 with Codex 0.179.0 and OpenCode 1.18.16,** in scratch folders, OpenCode with a stand-in model:
-  - Codex's terminal title is `<conversation name> | <folder>`. `~/.codex/session_index.jsonl` has a line with the `id` and that `thread_name`. The names there are at most 60 characters. Before the first message the title is only the folder.
-  - The conversation's file is `~/.codex/sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl`. Its first line has `payload.cwd` and `payload.source`, which is `cli` for a chat in a terminal.
+  - Codex's terminal title is `<conversation name> | <folder>`. `~/.codex/session_index.jsonl` has a line with the `id` and that `thread_name`. Before the first message the title is only the folder. Corrected while checking: the title shortens a name over 48 characters to 45 and `...`, and a folder over 24 to 21 and `...`. In a subfolder of a repository it shows the repository's name.
+  - The conversation's file is `~/.codex/sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl`. Its first line has `payload.cwd` and `payload.source`. Corrected while checking: a chat says `cli`, or `vscode` when it goes through Codex's shared server, as a plain `codex` does. `codex exec` says `exec`, and subagents have an object.
   - After `/new`, Codex's title changes to the new conversation's.
   - OpenCode's title is `OC | <conversation title>`, or only `OpenCode` when there is none yet. Over 40 characters it's the first 37 and `...`. The `session` table in `~/.local/share/opencode/opencode.db` has `id`, `parent_id`, `directory`, `title` and `time_updated`.
   - After `kill -9`, `codex resume <id>` and `opencode -s <id>` both reopened the conversation with its history.
@@ -59,7 +59,7 @@ Rules apply:
 ### 4. Codex and OpenCode conversations
 
 Match on the title, and always on the folder too:
-- **Codex:** lines whose name is the one in the title. If an id has several lines, only its last counts. Take only conversations whose file says this folder and source `cli`. Skip lines that can't be read.
+- **Codex:** lines whose name is the one in the title. If an id has several lines, only its last counts. Take only conversations whose file says this folder and that aren't `exec` or a subagent. Skip lines that can't be read.
 - **OpenCode:** open the database read-only. Take sessions with no parent, in this folder, with this title, allowing for the shortened form.
 - **If several match,** take the most recently updated.
 - **If none match,** use the id the agent was reopened with, but only until it has shown a conversation of its own. After `/new` there is none until the first message.

@@ -27,7 +27,7 @@ async function fixture(t: TestContext, tool: 'codex' | 'opencode' | 'claude') {
   return { home, folder, find, reopen };
 }
 
-test('Codex uses the latest name per id, update time, CLI source and full folder', async t => {
+test('Codex uses the latest name per id, update time, chats only and the full folder', async t => {
   const f = await fixture(t, 'codex');
   const index = join(f.home, '.codex/session_index.jsonl');
   const day = join(f.home, '.codex/sessions/2026/12/23');
@@ -36,14 +36,16 @@ test('Codex uses the latest name per id, update time, CLI source and full folder
   const other = join(f.home, 'another/work');
   const entries = [
     ['older', title, '01:00:00'], ['newest', title, '03:00:00'], ['renamed', title, '04:00:00'],
-    ['renamed', 'New name', '05:00:00'], ['outside', title, '06:00:00'], ['app', title, '07:00:00'],
+    ['renamed', 'New name', '05:00:00'], ['outside', title, '06:00:00'], ['exec', title, '07:00:00'],
+    ['subagent', title, '07:30:00'],
     ['broken', title, '08:00:00'],
   ];
+  const sources: Record<string, unknown> = { newest: 'vscode', exec: 'exec', subagent: { subagent: 'review' } };
   await writeFile(index, entries.map(([id, thread_name, time]) =>
     JSON.stringify({ id, thread_name, updated_at: `2026-12-23T${time}Z` })).join('\n') + '\n{broken\n');
   for (const [id] of entries) {
     await writeFile(join(day, `rollout-2026-12-23T00-00-00-${id}.jsonl`), id === 'broken' ? '{\n' :
-      JSON.stringify({ payload: { cwd: id === 'outside' ? other : f.folder, source: id === 'app' ? 'app' : 'cli' } }) +
+      JSON.stringify({ payload: { cwd: id === 'outside' ? other : f.folder, source: sources[id] ?? 'cli' } }) +
       '\n{another line\n');
   }
   assert.equal(await f.find(''), undefined);
@@ -55,6 +57,7 @@ test('Codex uses the latest name per id, update time, CLI source and full folder
   await writeFile(index, original);
   assert.equal(await f.find(title, other), 'outside', 'An unmatched title should be retried.');
   assert.equal(await f.find('New name'), 'renamed');
+  assert.equal(await f.find('A task | with...'), 'newest', 'A shortened name should match.');
   assert.equal(await f.find(''), undefined, '/new has no conversation yet.');
 });
 

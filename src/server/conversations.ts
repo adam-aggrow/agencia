@@ -83,7 +83,10 @@ async function codexConversation(home: string, folder: string, title: string) {
       // The index may contain an incomplete line.
     }
   }
-  const matches = new Map([...latest].filter(([, entry]) => entry.name === title));
+  // Codex ends a long name with three dots in the title.
+  const start = title.endsWith('...') ? title.slice(0, -3) : undefined;
+  const matches = new Map([...latest].filter(([, { name }]) =>
+    name === title || (start && name.length > title.length && name.startsWith(start))));
   if (!matches.size) return;
 
   async function* rollouts(directory: string, dateParts: RegExp[]): AsyncGenerator<[string, string]> {
@@ -107,7 +110,8 @@ async function codexConversation(home: string, folder: string, title: string) {
       try {
         for await (const line of file.readLines({ autoClose: false })) {
           const { payload } = JSON.parse(line);
-          if (payload?.cwd === folder && payload.source === 'cli') inFolder.add(id);
+          // A chat says "cli" or, through Codex's shared server, "vscode". Subagents have an object here.
+          if (payload?.cwd === folder && typeof payload.source === 'string' && payload.source !== 'exec') inFolder.add(id);
           break;
         }
       } finally {

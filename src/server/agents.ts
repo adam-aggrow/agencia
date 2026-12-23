@@ -126,13 +126,14 @@ export async function paneDetails(tool: 'codex' | 'agy', folder: string, pane: P
     const needs = title.includes('Action Required');
     const text = title.replace(spinner, '').trim();
     const conversation = text.replace(/^\[[^\]]*\] Action Required\s*\|\s*/, '');
-    const suffix = ` | ${folder}`;
-    const conversationTitle = conversation === folder ? '' :
-      conversation.endsWith(suffix) ? conversation.slice(0, -suffix.length) : undefined;
+    // Codex shortens a long project name and uses the repository's name in a subfolder. Take the last part, whatever it says.
+    const project = conversation.lastIndexOf(' | ');
+    // Before Codex sets a title, tmux shows the computer's name. That says nothing about the conversation.
+    const conversationTitle = project > 0 ? conversation.slice(0, project) :
+      needs || conversation === hostname() ? undefined : '';
     const parts = text.split('|').map(part => part.trim())
-      // Before Codex sets a title, tmux shows the computer's name.
       .filter(part => part && !part.includes('Action Required') && part !== hostname());
-    if (parts.at(-1) === folder) parts.pop();
+    if (parts.length > 1 || parts[0] === folder) parts.pop();
     return { name: parts.join(' | '), conversationTitle, status: needs ? 'needs' : spinner.test(title) ? 'working' : 'idle' };
   }
 

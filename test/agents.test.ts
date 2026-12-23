@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createAgentScanner } from '../src/server/agents.ts';
@@ -154,6 +154,13 @@ test('Codex titles, priorities and first observed status age', async t => {
   assert.equal(agent.name, 'codex');
   f.titles.set('%2', 'codex');
   assert.equal((await f.scan())[1].conversationTitle, '');
+  // Measured with Codex 0.179.0: long names and folders are shortened, and a subfolder shows its repository.
+  f.titles.set('%2', 'A long | conversation name... | a-very-long-project-f...');
+  const long = (await f.scan())[1];
+  assert.equal(long.conversationTitle, 'A long | conversation name...');
+  assert.equal(long.agent.name, 'A long | conversation name...');
+  f.titles.set('%2', hostname());
+  assert.equal((await f.scan())[1].conversationTitle, undefined);
 });
 
 test('OpenCode supplies the conversation title while keeping its existing list name', async t => {

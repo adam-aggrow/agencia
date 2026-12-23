@@ -33,7 +33,12 @@ A change is done when the typecheck and tests pass.
 ## Project rules
 
 - Keep it to a list and a terminal. Extra panels and features need Adam's yes (D2).
-- Never use Adam's own tmux server, agents or home folder in tests. Set `TMUX_TMPDIR` and `HOME` to a
-  temporary folder, and use fake agent programs.
+- Isolate every test, including manual checks, scratch experiments and temporary copies of Agencia.
+  Never use Adam's tmux server, agent installations or home folder. Use fake agent programs.
+- Before starting Agencia or tmux, set `HOME`, `TMUX_TMPDIR` and the XDG data, config, state and cache
+  directories inside the temporary test folder. Pass these settings to all child processes.
+  Redirecting `XDG_DATA_HOME` alone can leave the real launcher exposed to updates.
+- Check that agent commands resolve to the fakes inside the test folder. Never link back to Adam's
+  agent files or let a test install, update or relink a launcher in his home folder.
 - Read only `<pid>.json` in `~/.claude/sessions`. Never open the `.key` files beside them.
 - Anything that can reach the page can run commands as Adam (D7). Never widen where it listens.

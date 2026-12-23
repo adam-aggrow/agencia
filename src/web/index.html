@@ -26,11 +26,18 @@
     <section class="main" id="main" aria-label="Agent terminal">
       <header class="head" id="head" hidden>
         <button class="back" id="back" aria-label="All agents"></button>
-        <h1 id="title"></h1>
+        <h1 class="title" id="title">
+          <span id="plain-title"></span>
+          <button class="rename" id="rename" type="button" title="Rename" hidden>
+            <span></span>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>
+          </button>
+        </h1>
         <p id="where"></p>
         <button class="act" id="unload" hidden>Unload</button>
       </header>
-      <p class="action-error" id="unload-error" role="alert"></p>
+      <p class="action-error header-error" id="rename-error" role="alert"></p>
+      <p class="action-error header-error" id="unload-error" role="alert"></p>
       <p class="connection" id="connection" role="status" hidden>Connection lost. Trying again…</p>
       <div class="term" id="term" hidden><div id="terminal"></div></div>
       <section class="note" id="note" aria-live="polite" hidden>

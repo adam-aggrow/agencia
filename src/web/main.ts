@@ -1,5 +1,6 @@
 import type { Agent, AgentList } from '../shared/messages.ts';
 import { makeNewSession } from './new-session.ts';
+import { makeRenameSession } from './rename-session.ts';
 import { makeSavedSessions } from './saved-sessions.ts';
 import { makeTerminal, retryDelay, socketUrl } from './terminal.ts';
 
@@ -14,7 +15,6 @@ const list = element('list');
 const groups = { sessions: element('sessions'), other: element('other') };
 const split = element('split');
 const head = element('head');
-const title = element('title');
 const where = element('where');
 const frame = element('term');
 const keys = element('keys');
@@ -37,6 +37,11 @@ let terminal: ReturnType<typeof makeTerminal> | undefined;
 let listSocket: WebSocket | undefined;
 let listRetry: number | undefined;
 let readyAgent: { from: string; id: string } | undefined;
+const showSessionName = makeRenameSession(() => {
+  if (phone.matches || frame.hidden || !terminal) return false;
+  terminal.focus();
+  return true;
+});
 const openNewSession = makeNewSession(phone, id => {
   if (location.hash !== '#new') return;
   readyAgent = { from: 'new', id };
@@ -105,7 +110,7 @@ function select(id: string | undefined) {
 
   const shown = current ?? lastSelected;
   head.hidden = !id;
-  text(title, creating ? 'New session' : shown?.name ?? 'Agencia');
+  showSessionName(id, agent, creating ? 'New session' : shown?.name ?? 'Agencia');
   text(where, shown ? `${shown.tool} · ${shown.detail}` : '');
   frame.hidden = keys.hidden = !agent?.live;
   listEmpty.hidden = !loaded || agents.length > 0;

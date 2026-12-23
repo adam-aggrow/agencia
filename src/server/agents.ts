@@ -59,6 +59,10 @@ export function displayedSession(name: string | undefined, title: string, folder
   return name && !/^\d+$/.test(name) ? { name, detail: title } : { name: title, detail: folder };
 }
 
+export function isViewingSession(name: string) {
+  return /^agencia-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(name);
+}
+
 export function agentList(running: AgentRecord[], unloaded: Agent[]): AgentList {
   const agents = running.map(({ agent }) => agent);
   const needsFirst = (a: Agent, b: Agent) => Number(b.status === 'needs') - Number(a.status === 'needs');
@@ -141,7 +145,7 @@ async function findPanes(command: typeof tmux, device: (path: string) => Promise
   for (const line of output.split('\n')) {
     const [session, window, pane, path, ...nameParts] = line.split('\t');
     const name = nameParts.join('\t');
-    if (/^agencia-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(name) ||
+    if (isViewingSession(name) ||
       !/^\$\d+$/.test(session) || !/^@\d+$/.test(window) ||
       !/^%\d+$/.test(pane) || !path?.startsWith('/dev/')) continue;
     const tty = await device(path).catch(() => 0);

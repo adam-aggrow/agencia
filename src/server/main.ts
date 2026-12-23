@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { AgentList } from '../shared/messages.ts';
 import { agentList, createAgentScanner, type AgentRecord } from './agents.ts';
-import { createSessionStarter, listFolders, readStartRequest, SessionError } from './sessions.ts';
+import { createSessionStarter, listFolders, readRenameRequest, readStartRequest, SessionError } from './sessions.ts';
 import { connectTerminal, validSize } from './terminal.ts';
 import { createUnloadedSessions } from './unloaded.ts';
 
@@ -106,6 +106,7 @@ export async function startAgencia({
   let agents = new Map<string, AgentRecord>();
   let list = JSON.stringify({ agents: [], needsCount: 0 } satisfies AgentList);
   let stopped = false;
+  let scans = Promise.resolve();
   let tailnet: Tailnet | undefined;
   let tailnetServer: ReturnType<typeof httpServer> | undefined;
   const ws = new WebSocketServer({ noServer: true, maxPayload: maxMessageSize });
@@ -131,8 +132,10 @@ export async function startAgencia({
     });
   }
 
-  async function refreshAgents() {
-    try {
+  function refreshAgents() {
+    // Queue requests as they arrive, including when a rename finishes during a scan.
+    const next = scans.then(async () => {
+      if (stopped) return;
       const records = await scan();
       if (stopped) return;
       agents = new Map(records.map(record => [record.agent.id, record]));
@@ -143,9 +146,11 @@ export async function startAgencia({
       for (const [socket, terminal] of terminals) {
         if (agents.get(terminal.id)?.pane?.pane !== terminal.pane) socket.close();
       }
-    } catch (error) {
+    });
+    scans = next.catch(error => {
       console.error('Could not read the agent list.', error);
-    }
+    });
+    return next;
   }
 
   function allowedHost(host = '') {
@@ -176,7 +181,7 @@ export async function startAgencia({
         response.writeHead(200, json).end(JSON.stringify(groups));
         return;
       }
-      const action = /^\/sessions\/(\d+-\d+)\/(unload|reload|remove)$/.exec(path);
+      const action = /^\/sessions\/(\d+-\d+)\/(unload|reload|remove|rename)$/.exec(path);
       if (request.method === 'POST' && (path === '/sessions' || action)) {
         if (stopped || !sameOrigin(host, request.headers.origin)) {
           response.writeHead(403).end();
@@ -190,6 +195,9 @@ export async function startAgencia({
             const [, id, kind] = action;
             if (kind === 'unload') {
               await saved.unload(id);
+              response.writeHead(204).end();
+            } else if (kind === 'rename') {
+              await saved.renameSession(id, await readRenameRequest(request), refreshAgents);
               response.writeHead(204).end();
             } else {
               const started = await saved.actOnSaved(id, kind === 'reload' ? 'reload' : 'remove');
@@ -269,11 +277,10 @@ export async function startAgencia({
     };
   }
 
-  // Complete each scan before starting another so snapshots arrive in order.
   let scanTimer: NodeJS.Timeout;
   function scheduleScan() {
     scanTimer = setTimeout(async () => {
-      await refreshAgents();
+      await refreshAgents().catch(() => undefined);
       if (!stopped) scheduleScan();
     }, scanInterval);
   }
@@ -305,7 +312,7 @@ export async function startAgencia({
   }
 
   const localServer = httpServer();
-  await refreshAgents();
+  await refreshAgents().catch(() => undefined);
   await bind(localServer.server, loopback);
   scheduleScan();
 

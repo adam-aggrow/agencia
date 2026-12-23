@@ -6,7 +6,7 @@ import { basename, isAbsolute, join, sep } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { tools, type FolderGroup, type StartSession, type StartedSession } from '../shared/messages.ts';
-import { runTmux } from './agents.ts';
+import { isViewingSession, runTmux } from './agents.ts';
 
 // Leave room for a Linux path and its JSON escaping, without buffering an arbitrary request.
 const maxBody = 32 * 1024;
@@ -65,7 +65,7 @@ export class SessionError extends Error {
   }
 }
 
-export async function readStartRequest(request: IncomingMessage): Promise<StartSession> {
+async function readSessionRequest(request: IncomingMessage, malformed: string): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
@@ -73,12 +73,16 @@ export async function readStartRequest(request: IncomingMessage): Promise<StartS
     if (size > maxBody) throw new SessionError('The session request is too large.', 413);
     chunks.push(chunk);
   }
-  let input: { folder?: unknown; tool?: unknown } | null;
   try {
-    input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } catch {
-    throw new SessionError('Send a folder and agent as JSON.', 400);
+    throw new SessionError(malformed, 400);
   }
+}
+
+export async function readStartRequest(request: IncomingMessage): Promise<StartSession> {
+  const input = await readSessionRequest(request, 'Send a folder and agent as JSON.') as
+    { folder?: unknown; tool?: unknown } | null;
   if (typeof input?.tool !== 'string' || !Object.hasOwn(tools, input.tool)) {
     throw new SessionError('Choose an agent from the list.', 400);
   }
@@ -88,6 +92,26 @@ export async function readStartRequest(request: IncomingMessage): Promise<StartS
   return { folder: input.folder, tool: input.tool as StartSession['tool'] };
 }
 
+function replaceTmuxSeparators(name: string) {
+  return name.replace(/[.:]/g, '_');
+}
+
+export async function readRenameRequest(request: IncomingMessage) {
+  const input = await readSessionRequest(request, 'Send a session name as JSON.') as { name?: unknown } | null;
+  if (typeof input?.name !== 'string') throw new SessionError('Enter a session name.', 400);
+  const name = replaceTmuxSeparators(input.name.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, ' ').trim());
+  if (!name) throw new SessionError('Enter a session name.', 400);
+  if (/^\d+$/.test(name)) {
+    throw new SessionError('Use at least one letter. Agencia treats a number as an unnamed session.', 400);
+  }
+  if (isViewingSession(name)) throw new SessionError('Choose a name Agencia does not use for terminal views.', 400);
+  return name;
+}
+
+export function duplicateSessionName(name: string) {
+  return new SessionError(`Another session is already called ${name}.`, 409);
+}
+
 export const resumeFlags = { claude: '--resume', codex: 'resume', grok: '--resume', agy: '--conversation', opencode: '-s' };
 
 export function validConversationId(value: unknown): value is string {
@@ -95,8 +119,29 @@ export function validConversationId(value: unknown): value is string {
 }
 
 function tmuxArgument(value: string) {
-  // tmux expands formats in -s and -c and treats a trailing semicolon as a command separator.
+  // tmux expands names and folders as formats and treats a trailing semicolon as a command separator.
   return value.replaceAll('#', '##').replace(/;$/, '\\;');
+}
+
+async function tmuxForRename(args: string[], env: NodeJS.ProcessEnv, name?: string) {
+  try {
+    return (await exec('tmux', ['-u', '-N', ...args], { env })).stdout;
+  } catch (error) {
+    const detail = (error as { stderr?: string }).stderr?.trim();
+    if (detail && /^(?:no server running|error connecting .* \(No such file or directory\)$|can't find session:|no current target$)/.test(detail)) return;
+    if (name !== undefined && detail?.startsWith('duplicate session:')) throw duplicateSessionName(name);
+    throw new SessionError(detail || 'Could not read or rename the tmux session.', 500);
+  }
+}
+
+export async function renameTmuxSession(session: string, name: string, env: NodeJS.ProcessEnv) {
+  const output = await tmuxForRename(['rename-session', '-t', session, '--', tmuxArgument(name)], env, name);
+  if (output === undefined) throw new SessionError('That tmux session has already ended.', 404);
+}
+
+export async function checkTmuxName(name: string, env: NodeJS.ProcessEnv) {
+  const names = await tmuxForRename(['list-sessions', '-F', '#{session_name}'], env);
+  if (names?.split('\n').includes(name)) throw duplicateSessionName(name);
 }
 
 export function createSessionStarter(findAgent: (pane: string, session: string) => string | undefined, {
@@ -125,7 +170,7 @@ export function createSessionStarter(findAgent: (pane: string, session: string) 
     }
     const agentArgs = conversation === undefined ? [] : [resumeFlags[tool], conversation];
 
-    const base = (savedName ?? (basename(folder) || sep)).replace(/[.:]/g, '_');
+    const base = replaceTmuxSeparators(savedName ?? (basename(folder) || sep));
     const script = '"$@"; code=$?; case $code in 0 | 130) ;; *) read -rp "Stopped with error $code. Press Enter to close. " ;; esac';
     // Try the unsuffixed name first. tmux makes the duplicate check and creation atomic.
     for (let number = 1; ; number++) {

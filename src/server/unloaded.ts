@@ -5,7 +5,10 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { tools, type Agent, type StartedSession } from '../shared/messages.ts';
 import { displayedSession, paneDetails, readProcess, runTmux, type AgentRecord } from './agents.ts';
-import { resumeFlags, SessionError, validConversationId, type createSessionStarter } from './sessions.ts';
+import {
+  checkTmuxName, duplicateSessionName, renameTmuxSession, resumeFlags, SessionError, validConversationId,
+  type createSessionStarter,
+} from './sessions.ts';
 
 type Session = NonNullable<AgentRecord['session']>;
 interface SavedSession extends Session {
@@ -142,10 +145,10 @@ export function createUnloadedSessions(
     return entries;
   }
 
-  function changeSaved(id: string, entry?: SavedSession) {
+  function changeSaved(change: (entries: SavedSession[]) => SavedSession[] | undefined | Promise<SavedSession[] | undefined>) {
     const write = writes.then(async () => {
-      const entries = (await checkedSaved()).filter(item => item.id !== id);
-      if (entry) entries.push(entry);
+      const entries = await change(await checkedSaved());
+      if (!entries) return;
       const temp = `${file}.${randomUUID()}.tmp`;
       try {
         await mkdir(dirname(file), { recursive: true, mode: 0o700 });
@@ -161,14 +164,50 @@ export function createUnloadedSessions(
     return write;
   }
 
+  function replaceSaved(id: string, entry?: SavedSession) {
+    return changeSaved(entries => {
+      const remaining = entries.filter(item => item.id !== id);
+      if (entry) remaining.push(entry);
+      return remaining;
+    });
+  }
+
   async function whileIdle<T>(id: string, act: () => Promise<T>) {
-    if (busy.has(id)) throw new SessionError('A session action is already in progress.', 409);
-    busy.add(id);
+    // Rows in the same tmux session share its name, including while one is being unloaded.
+    const session = findAgent(id)?.pane?.session;
+    const keys = session ? [id, session] : [id];
+    if (keys.some(key => busy.has(key))) throw new SessionError('A session action is already in progress.', 409);
+    for (const key of keys) busy.add(key);
     try {
       return await act();
     } finally {
-      busy.delete(id);
+      for (const key of keys) busy.delete(key);
     }
+  }
+
+  async function renameSession(id: string, name: string, refresh: () => Promise<void>) {
+    return whileIdle(id, async () => {
+      const gone = () => new SessionError('That session could not be found.', 404);
+      const initial = findAgent(id);
+      if (initial && !initial.pane) throw gone();
+      // Check both kinds of names in the same queue that writes the saved records.
+      await changeSaved(async entries => {
+        const record = entries.find(entry => entry.id === id);
+        // Right after unload, the saved record can be newer than the last running scan.
+        if (record && findAgent(id)) await refresh();
+        const running = findAgent(id);
+        const session = running?.pane?.session;
+        if (!session && (running || !record)) throw gone();
+        if (entries.some(entry => entry.id !== id && entry.name === name)) throw duplicateSessionName(name);
+        if (session) {
+          await renameTmuxSession(session, name, environment);
+          return;
+        }
+        await checkTmuxName(name, environment);
+        return entries.map(entry => entry.id === id ? { ...entry, name } : entry);
+      });
+      await refresh();
+    });
   }
 
   async function unload(id: string) {
@@ -210,7 +249,7 @@ export function createUnloadedSessions(
         const given = await reopenedConversation(tool, proc, pid);
         if (!printed) {
           saved.conversation = await conversationOnDisk(tool, home, proc, pid, start) ?? given;
-          await changeSaved(id, saved);
+          await replaceSaved(id, saved);
           wrote = true;
         }
 
@@ -260,7 +299,7 @@ export function createUnloadedSessions(
           // The process can vanish just before tmux has read its final output.
           await setTimeout(pollInterval);
           saved.conversation = printedConversation(tool, await capture(), before) ?? given;
-          await changeSaved(id, saved);
+          await replaceSaved(id, saved);
           wrote = true;
         }
         await command('kill-pane', ...target);
@@ -270,7 +309,7 @@ export function createUnloadedSessions(
             if (previous) await command('set-option', '-p', ...target, 'remain-on-exit', previous);
             else await command('set-option', '-pu', ...target, 'remain-on-exit');
           }
-          if (wrote && (!requested || timedOut)) await changeSaved(id);
+          if (wrote && (!requested || timedOut)) await replaceSaved(id);
         } finally {
           unloading.delete(id);
         }
@@ -289,7 +328,7 @@ export function createUnloadedSessions(
         started = previous && findAgent(previous.id) ? previous : await startSession(record);
         reopened.set(id, started);
       }
-      await changeSaved(id);
+      await replaceSaved(id);
       reopened.delete(id);
       return started;
     });
@@ -307,5 +346,5 @@ export function createUnloadedSessions(
     return { running, unloaded };
   }
 
-  return { list, unload, actOnSaved };
+  return { list, unload, actOnSaved, renameSession };
 }

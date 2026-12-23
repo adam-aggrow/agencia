@@ -8,6 +8,7 @@ import { test, type TestContext } from 'node:test';
 import WebSocket from 'ws';
 import { createAgentScanner, runTmux } from '../src/server/agents.ts';
 import { startAgencia } from '../src/server/main.ts';
+import { connectTerminal } from '../src/server/terminal.ts';
 import type { AgentList } from '../src/shared/messages.ts';
 import { tmuxFixture, until } from './tmux-fixture.ts';
 
@@ -97,10 +98,11 @@ exec "$@"
     proc, home: f.root, command: (...args) => runTmux(args, f.env),
   });
   let starts = 0;
-  async function startServer() {
+  async function startServer(scanAgents = scan) {
     const path = join(f.root, `http-${starts++}.sock`);
     const service = await startAgencia({
-      assets: new Map(), scan, getTailnet: async () => undefined,
+      assets: new Map(), scan: scanAgents, getTailnet: async () => undefined,
+      attach: (socket, pane, size) => connectTerminal(socket, pane, size, f.env),
       sessions: {
         home: f.root, proc, env: {
           ...f.env, TMUX: 'inherited', TMUX_PANE: 'inherited', npm_config_prefix: 'inherited', INIT_CWD: 'inherited',
@@ -116,6 +118,8 @@ exec "$@"
     t.after(() => service.close());
     const action = (id: string, kind: string, headers: Record<string, string> = { Host: host, Origin: origin }) =>
       send(path, `/sessions/${id}/${kind}`, headers, '');
+    const rename = (id: string, name: string, headers: Record<string, string> = { Host: host, Origin: origin }) =>
+      send(path, `/sessions/${id}/rename`, headers, JSON.stringify({ name }));
     async function watch() {
       const client = new WebSocket(`ws+unix://${path}:/agents`, { headers: { Host: host }, origin });
       let latest: AgentList;
@@ -123,7 +127,7 @@ exec "$@"
       await once(client, 'message');
       return () => latest;
     }
-    return { path, action, watch, close: service.close };
+    return { path, action, rename, watch, close: service.close };
   }
   const server = await startServer();
 
@@ -191,6 +195,120 @@ test('access and validation failures start nothing', async t => {
   assert.equal((await send(f.path, '/sessions', { Host: host, Origin: origin }, ' '.repeat(33 * 1024))).status, 413);
   assert.equal(await f.command('list-sessions'), '');
   await assert.rejects(readFile(f.scopeLog), { code: 'ENOENT' });
+});
+
+test('rename keeps the agent processes and linked terminal, and sends the new name to both devices', async t => {
+  const f = await sessionsFixture(t);
+  const list = await f.watch();
+  const otherDevice = await f.watch();
+  const { id } = JSON.parse((await f.post(f.root)).body);
+  const { pane } = (await f.scan()).find(record => record.agent.id === id)!;
+  assert.ok(pane);
+  await f.command('split-window', '-t', pane.pane, '-c', f.root, 'claude');
+  await until(() => list().agents.length === 2, 'Both agents did not appear.');
+  const ids = list().agents.map(agent => agent.id).sort();
+
+  const terminal = new WebSocket(`ws+unix://${f.path}:/terminal/${id}?cols=48&rows=40`,
+    { headers: { Host: host }, origin });
+  await once(terminal, 'message');
+  const result = await f.rename(id, ' \t-café.a:b ⚑ #{pid}; \n');
+  assert.deepEqual(result, { status: 204, body: '' });
+  const name = '-café_a_b ⚑ #{pid};';
+  assert.equal(await f.command('-u', 'display-message', '-p', '-t', pane.session, '#{session_name}'), name);
+  for (const device of [list, otherDevice]) {
+    assert.deepEqual(device().agents.map(agent => agent.id).sort(), ids);
+    assert.ok(device().agents.every(agent => agent.name === name));
+  }
+  assert.equal(terminal.readyState, WebSocket.OPEN);
+  terminal.send(JSON.stringify({ type: 'resize', cols: 62, rows: 31 }));
+  await until(async () => (await f.command('display-message', '-p', '-t', pane.pane, '#{window_width}x#{window_height}')) === '62x31',
+    'The linked terminal no longer controls its original window.');
+  terminal.close();
+  await once(terminal, 'close');
+
+  for (const invalid of [' \r\n\t\u0000', '42', 'Agencia-12345678-1234-1234-1234-123456789ABC']) {
+    assert.equal((await f.rename(id, invalid)).status, 400);
+  }
+  assert.equal((await f.rename(id, '42')).body, 'Use at least one letter. Agencia treats a number as an unnamed session.');
+  assert.equal(await f.command('-u', 'display-message', '-p', '-t', pane.session, '#{session_name}'), name);
+  assert.equal((await f.rename(id, 'line\r\nnext\tcolumn\u0000\u007f')).status, 204);
+  assert.equal(await f.command('display-message', '-p', '-t', pane.session, '#{session_name}'), 'line  next column');
+});
+
+test('rename checks all names and allows only one simultaneous claimant', async t => {
+  const f = await sessionsFixture(t);
+  const { id: one } = JSON.parse((await f.post(f.root)).body);
+  const { id: two } = JSON.parse((await f.post(f.root)).body);
+  await f.command('new-session', '-ds', 'no-agent', 'bash', '-c', 'read -r');
+  const saved = { id: '31-11', folder: f.root, tool: 'claude', name: 'saved', title: 'Task', savedAt: 1 };
+  await mkdir(join(f.saved, '..'), { recursive: true });
+  await writeFile(f.saved, JSON.stringify([saved]));
+  const taken = (name: string) => ({ status: 409, body: `Another session is already called ${name}.` });
+  assert.deepEqual(await f.rename(one, 'no-agent'), taken('no-agent'));
+  assert.deepEqual(await f.rename(one, 'saved'), taken('saved'));
+  assert.deepEqual(await f.rename(saved.id, 'no-agent'), taken('no-agent'));
+  for (const [a, b, name] of [[one, two, 'same'], [one, saved.id, 'another']]) {
+    const results = await Promise.all([f.rename(a, name), f.rename(b, name)]);
+    assert.deepEqual(results.map(result => result.status).sort(), [204, 409]);
+    assert.deepEqual(results.find(result => result.status === 409), taken(name));
+  }
+});
+
+test('rename waits for a fresh scan after a scan already in progress', async t => {
+  const f = await sessionsFixture(t);
+  const { id } = JSON.parse((await f.post(f.root)).body);
+  f.close();
+  const release = Promise.withResolvers<void>();
+  let scans = 0;
+  let held = false;
+  const server = await f.startServer(async () => {
+    assert.equal(held, false, 'Scans overlapped.');
+    const number = ++scans;
+    const records = await f.scan();
+    if (number === 2) {
+      held = true;
+      await release.promise;
+      held = false;
+    }
+    return records;
+  });
+  try {
+    const list = await server.watch();
+    await until(() => held, 'The refresh scan did not start.');
+    const renaming = server.rename(id, 'fresh name');
+    await until(async () => (await f.command('list-sessions', '-F', '#{session_name}')) === 'fresh name',
+      'The session did not rename while the earlier scan was held.');
+    assert.notEqual(list().agents[0]?.name, 'fresh name');
+    assert.equal((await server.action(id, 'unload')).status, 409);
+    release.resolve();
+    assert.equal((await renaming).status, 204);
+    assert.ok(scans >= 3);
+    assert.equal(list().agents[0]?.name, 'fresh name');
+  } finally {
+    release.resolve();
+  }
+});
+
+test('unload immediately after rename saves the new name, and an unloaded rename survives restart and reload', async t => {
+  const f = await sessionsFixture(t, true);
+  const folder = join(f.root, 'original');
+  await mkdir(folder);
+  const { id } = JSON.parse((await f.post(folder)).body);
+  assert.equal((await f.rename(id, 'before unload')).status, 204);
+  assert.equal((await f.action(id, 'unload')).status, 204);
+  const [original] = JSON.parse(await readFile(f.saved, 'utf8'));
+  assert.equal(original.name, 'before unload');
+  original.conversation = 'kept_chat';
+  await writeFile(f.saved, JSON.stringify([original]));
+  const name = 'after unload';
+  assert.equal((await f.rename(id, name)).status, 204);
+  assert.deepEqual(JSON.parse(await readFile(f.saved, 'utf8')), [{ ...original, name }]);
+  f.close();
+  const restarted = await f.startServer();
+  const list = await restarted.watch();
+  assert.equal(list().agents[0]?.name, name);
+  assert.equal(list().agents[0]?.status, 'unloaded');
+  assert.equal(await f.started(await restarted.action(id, 'reload'), folder, '--resume', 'kept_chat'), name);
 });
 
 test('unload saves the title and conversation, keeps the other window, and reloads once after a restart', async t => {
@@ -327,6 +445,7 @@ while IFS= read -r line; do :; done
   await until(async () => (await readFile(f.saved, 'utf8').catch(() => '')).includes(id),
     'The pre-stop record was not written.');
   assert.equal(list().agents[0]?.status, 'running');
+  assert.equal((await f.rename(id, 'racing')).status, 409);
   const result = await stopping;
   assert.equal(result.status, 409);
   assert.match(result.body, /did not quit within 10 seconds/);
@@ -371,15 +490,20 @@ test('action requests reject disallowed origins, hosts, unknown ids and agents o
     { Host: host, Origin: 'http://wrong.example' },
     { Host: host },
   ];
-  for (const [kind, target] of [['unload', id], ['reload', saved.id], ['remove', saved.id]]) {
+  const originalName = await f.command('list-sessions', '-F', '#{session_name}');
+  for (const [kind, target] of [['unload', id], ['reload', saved.id], ['remove', saved.id], ['rename', id]]) {
+    const action = (target: string, headers?: Record<string, string>) =>
+      kind === 'rename' ? f.rename(target, 'new name', headers) : f.action(target, kind, headers);
     for (const headers of forbidden) {
-      assert.equal((await f.action(target, kind, headers)).status, 403);
+      assert.equal((await action(target, headers)).status, 403);
     }
-    assert.equal((await f.action('999-999', kind)).status, 404);
-    assert.equal((await f.action(away, kind)).status, 404);
+    assert.equal((await action('999-999')).status, 404);
+    assert.equal((await action(away)).status, 404);
   }
+  assert.equal((await send(f.path, `/sessions/${id}/rename`, { Host: host, Origin: origin }, '{')).status, 400);
+  assert.equal((await f.rename(id, 'x'.repeat(33 * 1024))).status, 413);
   assert.equal(await readFile(f.saved, 'utf8'), original);
-  assert.equal(await f.command('list-sessions', '-F', '#{session_id}'), '$0');
+  assert.equal(await f.command('list-sessions', '-F', '#{session_name}'), originalName);
   outside.client.kill();
   await outside.exited;
 });

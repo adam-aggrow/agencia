@@ -66,6 +66,40 @@ test('the linked client shows and types into the selected pane and leaves the de
   await desktop.exited;
 });
 
+test('a new session with a renamed session\'s old name keeps its own terminal and window', async t => {
+  const { command, env, track } = await tmuxFixture(t);
+  const start = async (name: string, text: string) => {
+    await command('new-session', '-ds', name, 'bash', '-c', `printf "${text}\\n"; read -r`);
+    const [session, window, pane] = (await command('display-message', '-p', '-t', `${name}:`,
+      '#{session_id} #{window_id} #{pane_id}')).split(' ');
+    return { session, window, pane };
+  };
+  const view = async (pane: Awaited<ReturnType<typeof start>>, text: string) => {
+    const terminal = track(openTerminal(pane, { cols: 80, rows: 24 }, env));
+    await until(() => terminal.output().includes(text), `The terminal did not show ${text}.`);
+    return terminal;
+  };
+  const first = await start('work', 'first agent');
+  const viewer = await view(first, 'first agent');
+  await command('rename-session', '-t', first.session, 'media');
+  const second = await start('work', 'second agent');
+  const other = await view(second, 'second agent');
+  assert.ok(!other.output().includes('first agent'));
+  await command('new-window', '-d', '-t', 'media:', 'bash', '-c', 'read -r');
+  assert.equal(await command('list-windows', '-t', second.session, '-F', '#{window_id}'), second.window);
+  viewer.client.kill();
+  other.client.kill();
+  await Promise.all([viewer.exited, other.exited]);
+  await until(async () => (await command('list-sessions', '-F', '#{session_name}')) === 'media\nwork',
+    'A viewing session remained.');
+
+  const missing = track(openTerminal({ ...second, window: '@999' }, { cols: 80, rows: 24 }, env));
+  await missing.exited;
+  assert.ok(!/first agent|second agent/.test(missing.output()), 'A missing window must not show another session.');
+  await until(async () => (await command('list-sessions', '-F', '#{session_name}')) === 'media\nwork',
+    'The placeholder session remained.');
+});
+
 test('typing on the desktop restores the shared window to its size', async t => {
   const { command, env, track, client } = await tmuxFixture(t);
   await command('new-session', '-ds', 'desktop', 'bash', '-c',

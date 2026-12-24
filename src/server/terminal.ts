@@ -8,6 +8,8 @@ import type { Pane } from './agents.ts';
 const maxQueuedOutput = 1024 * 1024;
 // Even a large desktop needs far fewer cells. Bound the grids a client can ask tmux to allocate.
 const maxDimension = 1024;
+// tmux needs a program in a new session. The window is linked at once, so a second is ample.
+const placeholder = 'sleep 1';
 
 export function validSize(size: TerminalSize): boolean {
   return [size.cols, size.rows].every(value => Number.isInteger(value) && value > 0 && value <= maxDimension);
@@ -15,19 +17,22 @@ export function validSize(size: TerminalSize): boolean {
 
 export function openTerminal(pane: Pane, size: TerminalSize, environment = process.env) {
   const session = `agencia-${randomUUID()}`;
-  const window = `${session}:${pane.window}`;
   const env = { ...environment };
   delete env.TMUX;
   delete env.TMUX_PANE;
   return spawn('tmux', [
     // -u: draw symbols even when the service has no UTF-8 locale.
-    '-u', '-N', 'new-session', '-E', '-f', 'active-pane', '-t', pane.session, '-s', session,
-    ';', 'set-option', '-t', session, 'destroy-unattached', 'on',
+    // Link only the agent's window. A tmux group keeps its first name after a rename, so a new session with
+    // the old name would join it, show the wrong terminal and could lose its own window.
+    // The placeholder is replaced before attaching. If linking fails, nothing attaches and it ends by itself.
+    '-u', '-N', 'new-session', '-d', '-E', '-s', session, '-x', String(size.cols), '-y', String(size.rows), placeholder,
     ';', 'set-option', '-t', session, 'status', 'off',
     // tmux translates wheel gestures into scrolling within this client.
     ';', 'set-option', '-t', session, 'mouse', 'on',
-    ';', 'select-window', '-t', window,
-    ';', 'select-pane', '-t', `${window}.${pane.pane}`,
+    ';', 'link-window', '-k', '-s', pane.window, '-t', `${session}:^`,
+    ';', 'attach-session', '-E', '-f', 'active-pane', '-t', session,
+    ';', 'set-option', '-t', session, 'destroy-unattached', 'on',
+    ';', 'select-pane', '-t', `${session}:^.${pane.pane}`,
   ], { ...size, name: 'xterm-256color', env });
 }
 

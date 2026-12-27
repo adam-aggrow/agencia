@@ -2,6 +2,7 @@ import type { Agent, AgentList } from '../shared/messages.ts';
 import { makeNewSession } from './new-session.ts';
 import { makeRenameSession } from './rename-session.ts';
 import { makeSavedSessions } from './saved-sessions.ts';
+import { makeSidebar } from './sidebar.ts';
 import { makeTerminal, retryDelay, socketUrl } from './terminal.ts';
 
 function element<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -14,7 +15,6 @@ const add = element<HTMLButtonElement>('add');
 const list = element('list');
 const groups = { sessions: element('sessions'), other: element('other') };
 const split = element('split');
-const head = element('head');
 const where = element('where');
 const frame = element('term');
 const keys = element('keys');
@@ -27,6 +27,7 @@ const listEmpty = element('list-empty');
 const rowTemplate = element<HTMLTemplateElement>('row');
 // Use the same phone breakpoint as the mockup and stylesheet.
 const phone = matchMedia('(max-width: 719px)');
+const sidebar = makeSidebar(phone);
 const rows = new Map<string, HTMLLIElement>();
 const statusLabels = { needs: 'Needs you', working: 'Working', done: 'Done', idle: 'Idle', running: 'Running', unloaded: 'Unloaded' };
 let agents: Agent[] = [];
@@ -63,8 +64,10 @@ const savedSessions = makeSavedSessions(
       history.replaceState(history.state, '', destination ? `#${destination}` : location.pathname + location.search);
       select(destination);
       if (destination && !frame.hidden) terminal?.focus();
-      else if (other) focusList(other.id);
-      else add.focus();
+      else if (!sidebar.focusShow()) {
+        if (other) focusList(other.id);
+        else add.focus();
+      }
     };
   },
   () => {
@@ -115,7 +118,6 @@ function select(id: string | undefined) {
   }
 
   const shown = current ?? lastSelected;
-  head.hidden = !id;
   showSessionName(id, agent, creating ? 'New session' : shown?.name ?? 'Agencia');
   text(where, shown ? `${shown.tool} · ${shown.detail}` : '');
   frame.hidden = keys.hidden = !agent?.live;
@@ -179,6 +181,7 @@ function updateList(snapshot: AgentList) {
   agents = snapshot.agents;
   savedSessions.updated(agents);
   document.title = snapshot.needsCount ? `(${snapshot.needsCount}) Agencia` : 'Agencia';
+  sidebar.setNeedsCount(snapshot.needsCount);
   const active = document.activeElement;
   const present = new Set(agents.map(agent => agent.id));
   for (const [id, row] of rows) {

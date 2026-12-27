@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/web/main.ts src/web/main.css --bundle --outdir=dist --loader:.woff=file --loader:.woff2=file",
+    "build": "esbuild src/web/sidebar-start.ts src/web/main.ts src/web/main.css --bundle --outdir=dist --loader:.woff=file --loader:.woff2=file",
     "prestart": "npm run build",
     "start": "node src/server/main.ts",
     "typecheck": "tsc --noEmit",

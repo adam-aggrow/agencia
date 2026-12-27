@@ -44,6 +44,8 @@ test('HTTP and WebSocket access checks use only the allowed hosts and same origi
   const page = await get(host);
   assert.equal(page.status, 200);
   assert.match(page.body, /<title>Agencia<\/title>/);
+  assert.match(page.body, /<head>[\s\S]*<script src="\/sidebar-start\.js"><\/script>[\s\S]*<\/head>/);
+  assert.equal((await get(host, '/sidebar-start.js')).status, 200);
   assert.match(page.headers['content-security-policy'], /frame-ancestors 'none'/);
   assert.equal((await get('evil.example:8767')).status, 403);
   assert.equal((await get('127.0.0.1:8767')).status, 200);

@@ -22,10 +22,11 @@ export function openTerminal(pane: Pane, size: TerminalSize, environment = proce
   delete env.TMUX_PANE;
   return spawn('tmux', [
     // -u: draw symbols even when the service has no UTF-8 locale.
+    // -T hyperlinks: pass OSC 8 links through on this viewing client.
     // Link only the agent's window. A tmux group keeps its first name after a rename, so a new session with
     // the old name would join it, show the wrong terminal and could lose its own window.
     // The placeholder is replaced before attaching. If linking fails, nothing attaches and it ends by itself.
-    '-u', '-N', 'new-session', '-d', '-E', '-s', session, '-x', String(size.cols), '-y', String(size.rows), placeholder,
+    '-u', '-T', 'hyperlinks', '-N', 'new-session', '-d', '-E', '-s', session, '-x', String(size.cols), '-y', String(size.rows), placeholder,
     ';', 'set-option', '-t', session, 'status', 'off',
     // tmux translates wheel gestures into scrolling within this client.
     ';', 'set-option', '-t', session, 'mouse', 'on',

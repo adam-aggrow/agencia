@@ -26,7 +26,7 @@ function overrideMouseSelection(terminal: SelectionTerminal, force: (event: Mous
   }
 }
 
-export function installSelection(terminal: SelectionTerminal, mac: boolean) {
+export function installSelection(terminal: SelectionTerminal, mac: boolean, prepareLink?: (event: MouseEvent) => boolean) {
   const element = terminal.element!;
   const textarea = terminal.textarea!;
   const document = element.ownerDocument;
@@ -34,7 +34,7 @@ export function installSelection(terminal: SelectionTerminal, mac: boolean) {
   let clearAfterCopy = false;
   let touch = false;
   let press: { event: MouseEvent; dragged: boolean; forward: boolean } | undefined;
-  let pendingClick: { down: MouseEvent; up: MouseEvent; timer: ReturnType<typeof setTimeout> } | undefined;
+  let pendingClick: { up: MouseEvent; run: () => void; timer: ReturnType<typeof setTimeout> } | undefined;
   let dispatching: { event: MouseEvent; select: boolean; consulted: boolean } | undefined;
   let canForce = overrideMouseSelection(terminal, event => {
     if (dispatching?.event !== event) return;
@@ -76,28 +76,27 @@ export function installSelection(terminal: SelectionTerminal, mac: boolean) {
     return click;
   }
 
-  function forwardClick() {
-    const click = cancelClick();
-    if (!click || terminal.modes.mouseTrackingMode === 'none') return;
-    dispatchPress(new MouseEvent('mousedown', click.down), false);
-    element.dispatchEvent(new MouseEvent('mouseup', click.up));
+  function finishClick() {
+    cancelClick()?.run();
   }
 
   document.addEventListener('pointerdown', event => {
     touch = event.pointerType === 'touch';
     if (!element.contains(event.target as Node)) {
-      forwardClick();
+      finishClick();
       clear();
     }
   }, { capture: true });
 
   element.addEventListener('mousedown', event => {
-    if (dispatching || touch || event.button !== 0 || event.detail === 0) return;
-    if (event.detail === 1) forwardClick();
+    if (dispatching || event.button !== 0 || event.detail === 0) return;
+    const onLink = prepareLink?.(event);
+    if (touch && !onLink) return;
+    if (event.detail === 1) finishClick();
     else cancelClick();
     clear();
     const tracking = terminal.modes.mouseTrackingMode !== 'none';
-    press = { event, dragged: false, forward: canForce && tracking && event.detail === 1 };
+    press = { event, dragged: false, forward: canForce && tracking && !touch };
     if (!canForce) return;
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -123,9 +122,16 @@ export function installSelection(terminal: SelectionTerminal, mac: boolean) {
       snapshot = terminal.getSelection();
       offerBrowserSelection();
     }
-    if (forward && !dragged && snapshot === undefined && event.clientX === down.clientX && event.clientY === down.clientY) {
-      pendingClick = { down, up: event, timer: setTimeout(forwardClick, doubleClickInterval) };
-    }
+    if (down.detail !== 1 || dragged || snapshot !== undefined || event.clientX !== down.clientX || event.clientY !== down.clientY) return;
+    pendingClick = {
+      up: event,
+      timer: setTimeout(finishClick, doubleClickInterval),
+      run: () => {
+        if (!forward || terminal.modes.mouseTrackingMode === 'none') return;
+        dispatchPress(new MouseEvent('mousedown', down), false);
+        element.dispatchEvent(new MouseEvent('mouseup', event));
+      },
+    };
   }, { capture: true });
 
   element.addEventListener('contextmenu', offerBrowserSelection);
@@ -146,7 +152,7 @@ export function installSelection(terminal: SelectionTerminal, mac: boolean) {
   function allowKey(event: KeyboardEvent) {
     if (event.type === 'keyup') clearAfterCopy = false;
     if (event.type !== 'keydown') return true;
-    forwardClick();
+    finishClick();
     if (event.altKey || event.key.toLowerCase() !== 'c') return true;
     if (mac && event.metaKey && !event.ctrlKey) return false;
     if (snapshot === undefined || !event.ctrlKey || event.metaKey) return true;
@@ -161,5 +167,12 @@ export function installSelection(terminal: SelectionTerminal, mac: boolean) {
   }
 
   terminal.onKey(clear);
-  return { allowKey, clear, reset() { cancelClick(); press = undefined; clear(); } };
+  return {
+    allowKey, clear,
+    activateLink(event: MouseEvent, open: () => void) {
+      // xterm activates on mouseup, after our capture listener has queued the single click.
+      if (pendingClick?.up === event) pendingClick.run = open;
+    },
+    reset() { cancelClick(); press = undefined; clear(); },
+  };
 }

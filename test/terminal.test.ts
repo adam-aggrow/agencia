@@ -124,3 +124,39 @@ test('tabs and symbols survive without a UTF-8 locale', async t => {
   const read = () => runTmux(['list-panes', '-a', '-F', '#{session_name}\t#{pane_title}'], env);
   await until(async () => (await read()) === 'agent\t⚑ 1 needs you · Antigravity CLI\n', 'tmux changed the tabs or symbols.');
 });
+
+test('the viewing client delivers OSC 8 addresses over the terminal WebSocket', async t => {
+  const { command, env, root } = await tmuxFixture(t);
+  const address = 'https://example.test/hidden';
+  await command('new-session', '-ds', 'agent', 'bash', '-c',
+    'printf "\\033]8;;%s\\007read more\\033]8;;\\007\\n" "$1"; read -r', 'fake-agent', address);
+  const [session, window, pane] = (await command('display-message', '-p', '-t', 'agent:',
+    '#{session_id} #{window_id} #{pane_id}')).split(' ');
+  const path = join(root, 'links.sock');
+  const service = await startAgencia({
+    scan: async () => [{
+      agent: { id: '42-100', tool: 'Claude Code', name: 'Fake agent', detail: 'test',
+        status: 'idle', live: true, unloaded: false, background: false, group: 'sessions' },
+      pane: { session, window, pane },
+    }],
+    getTailnet: async () => undefined,
+    sessions: { home: root, proc: root },
+    assets: new Map(),
+    bind: async server => {
+      server.listen(path);
+      await once(server, 'listening');
+    },
+    attach: (socket, target, size) => connectTerminal(socket, target, size, env),
+  });
+  t.after(() => service.close());
+  const page = new WebSocket(`ws+unix://${path}:/terminal/42-100?cols=48&rows=40`,
+    { headers: { Host: 'localhost:8767' }, origin: 'http://localhost:8767' });
+  t.after(() => page.terminate());
+  let output = '';
+  page.on('message', data => { output += data.toString(); });
+  await until(() => output.includes('read more'), 'The link label did not reach the page.');
+  const oscLink = /\x1b\]8;[^;]*;([^\x1b\x07]+)(?:\x1b\\|\x07)/;
+  assert.equal(oscLink.exec(output)?.[1], address, JSON.stringify(output));
+  page.close();
+  await once(page, 'close');
+});

@@ -1,6 +1,7 @@
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { imageExtensions, pasteInterval, type SavedImage, type TerminalInput } from '../shared/messages.ts';
+import { installLinks } from './terminal-links.ts';
 import { installSelection } from './terminal-selection.ts';
 
 // Wait two seconds between retries so a sleeping phone does not flood the server.
@@ -125,7 +126,8 @@ export function makeTerminal(host: HTMLElement, keys: HTMLElement, ctrl: HTMLEle
   terminal.loadAddon(fit);
   terminal.open(host);
   const mac = /Mac/.test(navigator.platform);
-  const selection = installSelection(terminal, mac);
+  const links = installLinks(terminal, (event, open) => selection.activateLink(event, open));
+  const selection = installSelection(terminal, mac, links.preparePress);
   terminal.attachCustomKeyEventHandler(event => selection.allowKey(event) && !browserPaste(event, mac));
   host.addEventListener('compositionstart', selection.clear, { capture: true });
   host.addEventListener('paste', selection.clear, { capture: true });
@@ -194,6 +196,7 @@ export function makeTerminal(host: HTMLElement, keys: HTMLElement, ctrl: HTMLEle
   function select(id: string | undefined) {
     if (id === selected) return;
     selection.reset();
+    links.hide();
     selected = id;
     clearTimeout(retry);
     socket?.close();

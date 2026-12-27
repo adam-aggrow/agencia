@@ -74,6 +74,11 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 }
 
 #terminal { height: 100%; }
+.terminal-link-tooltip {
+  position: fixed; z-index: 20; width: max-content; max-width: 100vw; padding: 4px 8px;
+  background: var(--surface); color: var(--text); border: 1px solid var(--hairline);
+  font: 12px var(--mono); overflow-wrap: anywhere; pointer-events: none;
+}
 .connection { position: relative; flex: none; height: 0; margin: 0; pointer-events: none; }
 .connection span { position: absolute; inset-inline: 0; z-index: 1; padding: 6px 20px; background: var(--bg); color: var(--muted); font-size: 13px; }
 .connection span:empty { display: none; }

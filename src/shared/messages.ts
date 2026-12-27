@@ -1,5 +1,9 @@
-export type RunningStatus = 'needs' | 'done' | 'working' | 'idle' | 'running';
+export type RunningStatus = 'needs' | 'waiting' | 'done' | 'working' | 'idle' | 'running';
 export type AgentStatus = RunningStatus | 'unloaded' | 'hold';
+
+export function canMarkRead(status: AgentStatus | undefined) {
+  return status === 'needs' || status === 'waiting' || status === 'done';
+}
 
 export const tools = {
   claude: 'Claude Code',
@@ -21,6 +25,7 @@ export interface Agent {
   detail: string;
   status: AgentStatus;
   statusSince?: number;
+  waitingOn?: string;
   midTask?: boolean;
   background: boolean;
   unloaded: boolean;

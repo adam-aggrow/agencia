@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import WebSocket, { WebSocketServer } from 'ws';
-import type { AgentList } from '../shared/messages.ts';
+import { canMarkRead, type AgentList } from '../shared/messages.ts';
 import { agentList, createAgentScanner, runTmux, type AgentRecord } from './agents.ts';
 import { createConversationFinder } from './conversations.ts';
 import { createSessionStarter, listFolders, readHoldRequest, readMoveRequest, readRenameRequest, readStartRequest, SessionError } from './sessions.ts';
@@ -216,7 +216,7 @@ export async function startAgencia({
               const shown = snapshot.agents.find(agent => agent.id === id);
               if (!shown) throw new SessionError('That session could not be found.', 404);
               const record = agents.get(id);
-              if (record && (shown.status === 'needs' || shown.status === 'done')) {
+              if (record && canMarkRead(shown.status)) {
                 await saved.markRead(record, shown);
                 await refreshAgents({ rescan: false });
               }

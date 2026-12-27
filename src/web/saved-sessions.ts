@@ -1,4 +1,4 @@
-import type { Agent, StartedSession } from '../shared/messages.ts';
+import { canMarkRead, type Agent, type StartedSession } from '../shared/messages.ts';
 
 type Action = 'unload' | 'reload' | 'remove' | 'read' | 'hold';
 
@@ -94,7 +94,7 @@ export function makeSavedSessions(
     if (ask.open && !agent?.live) ask.close();
 
     const action = waitingForReload ? 'reload' : id === undefined ? undefined : pending.get(id)?.action;
-    read.hidden = agent?.status !== 'needs' && agent?.status !== 'done';
+    read.hidden = !canMarkRead(agent?.status);
     read.disabled = Boolean(action);
     hold.hidden = !agent || agent.group === 'other';
     hold.disabled = Boolean(action);

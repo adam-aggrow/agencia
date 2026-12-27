@@ -33,8 +33,16 @@ const phone = matchMedia('(max-width: 719px)');
 const sidebar = makeSidebar(phone);
 const rows = new Map<string, HTMLLIElement>();
 const statusLabels = {
-  needs: 'Needs you', working: 'Working', done: 'Done', idle: 'Idle', running: 'Running', unloaded: 'Unloaded', hold: 'On hold',
+  needs: 'Needs you', working: 'Working', waiting: 'Waiting', done: 'Done',
+  idle: 'Idle', running: 'Running', unloaded: 'Unloaded', hold: 'On hold',
 };
+
+function statusLabel(agent: Agent) {
+  if (agent.status === 'waiting' && agent.waitingOn) return `Waiting on ${agent.waitingOn}`;
+  if (agent.status === 'hold' && agent.unloaded) return 'On hold, unloaded';
+  return statusLabels[agent.status];
+}
+
 let agents: Agent[] = [];
 let loaded = false;
 let selected: string | undefined;
@@ -143,7 +151,8 @@ function select(id: string | undefined) {
         : 'It had no conversation yet, so reloading starts a new one.');
     } else if (current?.group === 'other') {
       text(noteTitle, 'No live view for this one');
-      const state = current.status === 'needs' ? 'waiting for you' : statusLabels[current.status].toLowerCase();
+      const label = statusLabel(current);
+      const state = current.status === 'needs' ? 'waiting for you' : label[0].toLowerCase() + label.slice(1);
       text(noteDetail, `It’s running in a terminal tab outside tmux, so Agencia can see that it’s ${state} but can’t show its screen.`);
     } else if (id) {
       text(noteTitle, 'This agent has ended.');
@@ -244,7 +253,7 @@ function updateList(snapshot: AgentList, fresh: boolean) {
     if (mark.className !== markClass) mark.className = markClass;
     status.classList.toggle('ask', agent.status === 'needs');
     row.firstElementChild!.classList.toggle('off', agent.unloaded);
-    const label = agent.status === 'hold' && agent.unloaded ? 'On hold, unloaded' : statusLabels[agent.status];
+    const label = statusLabel(agent);
     text(status.querySelector('.status-label')!, label);
     backgroundLabel.hidden = !needsWithBackground;
     if (needsWithBackground) status.title = label + backgroundLabel.textContent;

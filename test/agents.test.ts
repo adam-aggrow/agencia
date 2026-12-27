@@ -256,6 +256,47 @@ test('Claude finishes, asks, switches from shell to idle at the same age, and gi
   assert.deepEqual(await show('idle', 20_000), ['done', since, false, false]);
   assert.deepEqual(await show('shell', 21_000), ['working', since, true, true]);
   assert.deepEqual(await show('waiting', 22_000), ['needs', 22_000, true, false]);
+
+  await appendFile(transcript, reply('Waiting on build: running tests'));
+  assert.deepEqual(await show('waiting', 23_000), ['needs', 23_000, true, false]);
+  assert.deepEqual(await show('shell', 24_000), ['working', since, true, true]);
+  assert.deepEqual(await show('idle', 25_000), ['waiting', since, false, false]);
+  assert.deepEqual(await show('busy', 26_000), ['working', 26_000, true, false]);
+  await appendFile(transcript, reply('Not waiting on you.'));
+  assert.deepEqual(await show('idle', 27_000), ['done', since, false, false]);
+});
+
+test('a wait uses the displayed name only when it names exactly one other running agent', async t => {
+  const f = await fixture(t);
+  const projects = join(f.home, '.claude/projects/fake');
+  await mkdir(projects, { recursive: true });
+  const transcript = join(projects, 'chat.jsonl');
+  for (const [pid, tty, title, sessionName] of [
+    [42, 1, 'Caller', 'self'],
+    [43, 2, 'Compile', 'Build'],
+    [44, 3, 'Build', 'Second'],
+    [45, 4, 'Only Once', 'Only Once'],
+  ] as const) {
+    await f.process(pid, 'claude', tty, tty);
+    await f.claude(pid, JSON.stringify({ sessionId: pid === 42 ? 'chat' : undefined, status: 'idle', name: title }));
+    f.panes.push(`$${tty}\t@${tty}\t%${tty}\t/dev/pts/${tty}\t${sessionName}`);
+  }
+  for (const [name, shown] of [
+    ['cOmPiLe', 'Build'],
+    ['SECOND', 'Second'],
+    ['build', 'build'],
+    ['ONLY ONCE', 'Only Once'],
+    ['Caller', 'Caller'],
+    ['Nightly build', 'Nightly build'],
+  ]) {
+    await appendFile(transcript, JSON.stringify({
+      type: 'assistant', timestamp: new Date(7_000).toISOString(),
+      message: { stop_reason: 'end_turn', content: [{ type: 'text', text: `Waiting on ${name}: finishing` }] },
+    }) + '\n');
+    const { agent } = (await f.scan()).find(({ agent }) => agent.id === '42-1')!;
+    assert.equal(agent.status, 'waiting');
+    assert.equal(agent.waitingOn, shown, name);
+  }
 });
 
 test('Codex and OpenCode finish through the conversation finder while pane work keeps priority', async t => {

@@ -8,14 +8,29 @@ const maxTail = 8 * 1024 * 1024;
 interface Reply {
   asks: boolean;
   time: number;
+  waitingOn?: string;
 }
 
-export function asksQuestion(text: string) {
+export function replyStatus(text: string): Omit<Reply, 'time'> {
   const trimmed = text.trimEnd();
-  const lastLine = trimmed.slice(trimmed.lastIndexOf('\n') + 1).trimStart();
-  const waiting = /^(?:[>*_~`]\s*|(?:[-+]|\d+[.)])\s+)*(not )?waiting on you(?![\p{L}\p{N}])/iu.exec(lastLine);
-  if (waiting) return !waiting[1];
+  const lastLine = trimmed.slice(trimmed.lastIndexOf('\n') + 1).trimStart()
+    .replace(/^(?:[>*_~`]\s*|(?:[-+]|\d+[.)])\s+)*/u, '');
+  if (/^not waiting on you(?![\p{L}\p{N}])/iu.test(lastLine)) return { asks: false };
+  const waiting = /^waiting on(?=\s|:|[*_~`]|$)(.*)$/isu.exec(lastLine);
+  if (waiting) {
+    const target = waiting[1].replace(/\p{Cc}/gu, ' ').trimEnd();
+    const separator = target.search(/:(?=[*_~`]*(?: |$))/u);
+    const rawName = separator === -1 ? target.replace(/\.(?=[\s*_~`]*$)/u, '') : target.slice(0, separator);
+    const name = rawName.replace(/^[\s*_~`"'“”‘’]+|(?<![\s*_~`"'“”‘’])[\s*_~`"'“”‘’]+$/gu, '');
+    if (/^(?:you|adam)(?![\p{L}\p{M}\p{N}\p{Pc}])/iu.test(name)) return { asks: true };
+    // 80 characters exceed what a row can show and bound the text sent in each snapshot.
+    const waitingOn = /^.{1,80}/su.exec(name)?.[0];
+    if (waitingOn) return { asks: false, waitingOn };
+  }
+  return { asks: asksInLastParagraph(text) };
+}
 
+function asksInLastParagraph(text: string) {
   const paragraphs: string[] = [];
   let block = '';
   type Block = 'prose' | 'list' | 'code';
@@ -130,7 +145,7 @@ async function claudeReply(file: Awaited<ReturnType<typeof open>>, size: number)
     return !messageId;
   });
   if (covered && time !== undefined && Number.isFinite(time) && text.some(parts => parts.length)) {
-    return { time, asks: asksQuestion(text.reverse().flat().join('\n\n')) };
+    return { time, ...replyStatus(text.reverse().flat().join('\n\n')) };
   }
 }
 
@@ -143,7 +158,7 @@ async function codexReply(file: Awaited<ReturnType<typeof open>>, size: number) 
     if (entry?.type !== 'event_msg') return false;
     const { type, last_agent_message: text, completed_at: time } = entry.payload ?? {};
     if (type === 'task_complete' && typeof text === 'string' && typeof time === 'number' && Number.isFinite(time)) {
-      reply = { time: time * 1_000, asks: asksQuestion(text) }; // Codex uses seconds. The list uses milliseconds.
+      reply = { time: time * 1_000, ...replyStatus(text) }; // Codex uses seconds. The list uses milliseconds.
     }
     return type === 'task_started' || type === 'task_complete' || type === 'turn_aborted';
   });
@@ -162,7 +177,7 @@ function openCodeReply(path: string, session: string): Reply | undefined {
     if (message?.role !== 'assistant' || message.finish !== 'stop' || message.error || !Number.isFinite(time)) return;
     const parts = db.prepare('SELECT data FROM part WHERE message_id = ? ORDER BY id').all(row.id);
     const text = textParts(parts.map(part => typeof part.data === 'string' ? JSON.parse(part.data) : null));
-    if (text.length) return { time, asks: asksQuestion(text.join('\n\n')) };
+    if (text.length) return { time, ...replyStatus(text.join('\n\n')) };
   } finally {
     db.close();
   }

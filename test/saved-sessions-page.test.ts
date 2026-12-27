@@ -48,7 +48,9 @@ test('the header marks read, holds and releases sessions, reports errors, and co
   const hold = control('#hold-session');
   const unload = control('#unload');
   const ask = control('#ask');
+  agent = { ...agent, status: 'waiting', waitingOn: 'build' };
   draw();
+  assert.equal(read.hidden, false);
   assert.deepEqual(sent, [], 'Showing a session does not mark it as read.');
 
   read.click();

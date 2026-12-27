@@ -104,9 +104,10 @@ export function movedOrder(agents: Agent[], moved: Agent, move: MoveSession, pla
 export function agentList(running: AgentRecord[], unloaded: Agent[], placements: Placements = new Map()): AgentList {
   const records = [...running, ...unloaded.map((agent): AgentRecord => ({ agent }))].map(record => {
     const { agent } = record;
-    return agent.group === 'sessions' && placements.get(agent.id)?.hold
-      ? { ...record, agent: { ...agent, group: 'hold', status: 'hold' } as const }
-      : record;
+    if (agent.group !== 'sessions' || !placements.get(agent.id)?.hold) return record;
+    const held: Agent = { ...agent, group: 'hold', status: 'hold' };
+    delete held.waitingOn;
+    return { ...record, agent: held };
   });
   function group(name: Agent['group']) {
     return records.filter(({ agent }) => agent.group === name).sort((a, b) => {
@@ -287,13 +288,30 @@ export function createAgentScanner({
         if (reply) {
           agent.statusSince = reply.time;
           if (reply.asks) agent.status = 'needs';
-          else if (!background) agent.status = 'done';
+          else if (!background) {
+            agent.status = reply.waitingOn ? 'waiting' : 'done';
+            if (reply.waitingOn) agent.waitingOn = reply.waitingOn;
+          }
           agent.midTask = background;
         }
       }
       const session = cwd && sessionName ? { tool, folder: cwd, name: sessionName, title } : undefined;
-      return { record: { agent, pane, session, conversationTitle: details.conversationTitle, claudeId, started: process }, details };
+      return {
+        record: { agent, pane, session, conversationTitle: details.conversationTitle, claudeId, started: process },
+        details, sessionName,
+      };
     }));
+
+    for (const current of found) {
+      const { agent } = current.record;
+      if (!agent.waitingOn) continue;
+      const name = agent.waitingOn.toLowerCase();
+      const matches = found.filter(other => other !== current && (
+        (other.details.name || other.details.conversationTitle)?.toLowerCase() === name ||
+        other.sessionName?.toLowerCase() === name
+      ));
+      if (matches.length === 1) agent.waitingOn = matches[0].record.agent.name;
+    }
 
     previous = new Map(found.map(({ record, details }) => [record.agent.id, details]));
     const ids = new Set(previous.keys());

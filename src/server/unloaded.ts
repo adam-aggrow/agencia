@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { tools, type Agent, type MoveSession, type StartedSession } from '../shared/messages.ts';
+import { canMarkRead, tools, type Agent, type MoveSession, type StartedSession } from '../shared/messages.ts';
 import { agentList, displayedSession, movedOrder, paneDetails, readProcess, runTmux, type AgentRecord } from './agents.ts';
 import { createConversationFinder } from './conversations.ts';
 import {
@@ -68,12 +68,8 @@ export function printedConversation(tool: 'codex' | 'opencode', screen: string, 
   if (validConversationId(id)) return id;
 }
 
-function canMarkRead(agent: Agent) {
-  return agent.status === 'needs' || agent.status === 'done';
-}
-
 function currentRead(agent: Agent | undefined, read: number | undefined) {
-  if ((agent?.status === 'working' && !agent.background) || (read !== undefined && agent && canMarkRead(agent) &&
+  if ((agent?.status === 'working' && !agent.background) || (read !== undefined && agent && canMarkRead(agent.status) &&
     agent.statusSince !== undefined && agent.statusSince > read)) return;
   return read;
 }
@@ -228,7 +224,7 @@ export function createUnloadedSessions(
   }
 
   async function markRead(record: AgentRecord, shown: Agent) {
-    if (!canMarkRead(shown) || shown.statusSince === undefined) return;
+    if (!canMarkRead(shown.status) || shown.statusSince === undefined) return;
     const { id, statusSince: read } = shown;
     const boot = await bootId;
     if (!record.pane || !record.session || !boot) {
@@ -434,8 +430,9 @@ export function createUnloadedSessions(
       } else {
         observedPrompts.delete(id);
       }
-      if (read !== undefined && read === agent.statusSince && canMarkRead(agent)) {
+      if (read !== undefined && read === agent.statusSince && canMarkRead(agent.status)) {
         agent = { ...agent, status: agent.background ? 'working' : 'idle' };
+        delete agent.waitingOn;
       }
       return agent === record.agent ? record : { ...record, agent };
     });

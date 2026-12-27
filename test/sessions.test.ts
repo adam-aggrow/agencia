@@ -963,4 +963,34 @@ test('marking a finished reply updates both viewers, survives restart and reload
   }
   assert.equal((await restarted.hold(id, false)).status, 204);
   await until(() => afterRestart().agents[0]?.status === 'done', 'Taking the session off hold should show its finished reply.');
+
+  assert.equal((await restarted.move(older, null, id)).status, 204);
+  await reply('Waiting on Nightly build: this detail stays in the reply.', 23_000);
+  await until(() => afterRestart().agents[1]?.status === 'waiting', 'The wait should keep its place.');
+  const waitingAgent = () => afterRestart().agents.find(agent => agent.id === id)!;
+  assert.deepEqual(afterRestart().agents.map(agent => agent.id), [older, id]);
+  assert.equal(afterRestart().needsCount, 0);
+  assert.equal(waitingAgent().waitingOn, 'Nightly build');
+  assert.equal(waitingAgent().statusSince, 23_000);
+  assert.equal(waitingAgent().midTask, false);
+
+  assert.equal((await restarted.hold(id, true)).status, 204);
+  await until(() => waitingAgent().status === 'hold', 'Hold should hide the wait.');
+  assert.equal(waitingAgent().waitingOn, undefined);
+  assert.equal(afterRestart().needsCount, 0);
+  assert.equal((await restarted.hold(id, false)).status, 204);
+  await until(() => waitingAgent().status === 'waiting', 'Taking the session off hold should show the wait.');
+  assert.equal((await restarted.action(id, 'read')).status, 204);
+  await until(() => waitingAgent().status === 'idle', 'Mark as read should clear the wait.');
+  assert.equal(waitingAgent().waitingOn, undefined);
+  assert.equal(waitingAgent().statusSince, 23_000);
+  assert.equal((await f.readSaved()).find(entry => entry.id === id)?.read, 23_000);
+  assert.doesNotMatch(await readFile(f.saved, 'utf8'), /Nightly build|this detail stays/);
+
+  await reply('Waiting on another build.', 24_000);
+  await until(() => waitingAgent().status === 'waiting', 'A new reply should replace the read wait.');
+  assert.equal(waitingAgent().waitingOn, 'another build');
+  await status('busy', 25_000);
+  await until(() => waitingAgent().status === 'working', 'New work should clear the wait.');
+  assert.equal(waitingAgent().waitingOn, undefined);
 });

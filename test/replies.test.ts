@@ -5,7 +5,7 @@ import { appendFile, mkdtemp, open, readFile, rm, stat, truncate, writeFile } fr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { asksQuestion, createReplyReader } from '../src/server/replies.ts';
+import { createReplyReader, replyStatus } from '../src/server/replies.ts';
 
 const timestamp = '2026-12-27T15:00:00.000Z';
 const time = Date.parse(timestamp);
@@ -34,7 +34,7 @@ test('the last paragraph and the paragraph above a trailing list or fence can as
     ['See https://example.test/a_(b)?x=1 and [this](https://example.test/?x=1).', false],
     ['See <https://example.test/?q=yes> or www.example.test/?q=yes.', false],
     ['See [this](https://example.test/?x=1)?', true],
-  ] as const) assert.equal(asksQuestion(text), expected, text);
+  ] as const) assert.equal(replyStatus(text).asks, expected, text);
 });
 
 test('the last nonblank waiting line decides whether the reply asks', () => {
@@ -49,7 +49,25 @@ test('the last nonblank waiting line decides whether the reply asks', () => {
     ['Waiting on your command to finish.', false],
     ['Which folder?', true],
     ['I picked a folder.', false],
-  ] as const) assert.equal(asksQuestion(text), expected, text);
+  ] as const) assert.equal(replyStatus(text).asks, expected, text);
+});
+
+test('an explicit wait on something else keeps only its cleaned, bounded name', () => {
+  for (const [text, expected] of [
+    ['Waiting on Adam', { asks: true }],
+    ['> **Waiting on “ADAM”:** pick one', { asks: true }],
+    ['Waiting on YouTube upload: Is it done?', { asks: false, waitingOn: 'YouTube upload' }],
+    ['Waiting on Adamant build: test results', { asks: false, waitingOn: 'Adamant build' }],
+    ['Which one?\nWaiting on build 12:30: running tests?', { asks: false, waitingOn: 'build 12:30' }],
+    ['Waiting on build 12:30.', { asks: false, waitingOn: 'build 12:30' }],
+    ['> 1. **wAiTiNg On _“build”_:** details\r\n \r\n', { asks: false, waitingOn: 'build' }],
+    ['Waiting on `build\0\x7fqueue`:', { asks: false, waitingOn: 'build  queue' }],
+    ['Waiting on "": Which folder?', { asks: true }],
+    ['Waiting on : details', { asks: false }],
+    [`Waiting on ${'x'.repeat(79)}🚀tail: details`, { asks: false, waitingOn: 'x'.repeat(79) + '🚀' }],
+    ['Waiting on build: finishing\nDone.', { asks: false }],
+    ['I am waiting on build: finishing', { asks: false }],
+  ] as const) assert.deepEqual(replyStatus(text), expected, text);
 });
 
 test('Claude reads a multipart main reply and falls back for interrupted, cleared or failed turns', async t => {
@@ -130,6 +148,7 @@ test('Codex only uses the latest turn event and converts the completion time to 
   for (const [entries, expected] of [
     [[question, event('unrelated')], { time, asks: true }],
     [[question, statement], { time, asks: false }],
+    [[question, completed('Waiting on build: finishing')], { time, asks: false, waitingOn: 'build' }],
     [[question, event('task_started')], undefined],
     [[question, event('task_started'), event('turn_aborted')], undefined],
     [[question, event('task_complete')], undefined],
@@ -181,6 +200,8 @@ test('OpenCode reads the newest message and notices WAL changes without changing
     assert.deepEqual(await Promise.all(files.map(file => readFile(file))), before);
     await message(finished, { type: 'text', text: 'See https://example.test/?q=1.' });
     assert.deepEqual(await read(), { asks: false, time });
+    await message(finished, { type: 'text', text: 'Waiting on compile: finishing' });
+    assert.deepEqual(await read(), { asks: false, time, waitingOn: 'compile' });
     await message({ ...finished, error: { name: 'Aborted' } }, { type: 'text', text: 'Done?' });
     assert.equal(await read(), undefined);
     await message({ role: 'user' }, { type: 'text', text: 'Try again.' });

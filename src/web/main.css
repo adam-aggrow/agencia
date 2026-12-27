@@ -129,6 +129,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .pick input:checked + span { background: var(--select); font-weight: 500; }
 .pick input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: -2px; }
 .none { margin: 12px; color: var(--muted); }
+.none:empty { margin: 0; }
 .start { max-width: none; border-top: 1px solid var(--hairline); padding-block: 16px 20px; }
 .tools { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
 .tools span { border: 1px solid var(--hairline); }

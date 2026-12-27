@@ -24,6 +24,7 @@ export function makeNewSession(phone: MediaQueryList, started: (id: string) => v
   const form = document.querySelector<HTMLFormElement>('#new')!;
   const find = form.querySelector<HTMLInputElement>('#find')!;
   const folders = form.querySelector('#folders')!;
+  const folderMessage = form.querySelector('#folder-message')!;
   const choices = form.querySelector('#tools')!;
   const alert = form.querySelector('#start-error')!;
   const button = form.querySelector<HTMLButtonElement>('#go')!;
@@ -47,13 +48,8 @@ export function makeNewSession(phone: MediaQueryList, started: (id: string) => v
         content.append(radio('folder', folder.path, folder.name, checked));
       }
     }
-    if (!groups.length) {
-      const message = document.createElement('p');
-      message.className = 'none';
-      message.textContent = empty;
-      content.append(message);
-    }
     folders.replaceChildren(content);
+    folderMessage.textContent = groups.length ? '' : empty;
     if (!picked) current.folder = undefined;
   }
 
@@ -63,14 +59,15 @@ export function makeNewSession(phone: MediaQueryList, started: (id: string) => v
     current.filter = request;
     updateButton(current);
     let groups: FolderGroup[] = [];
-    let empty = 'No folder matches.';
+    const fallback = 'Could not list folders.';
+    let empty = find.value ? 'No folder matches.' : 'Type a path to choose a folder.';
     try {
       const query = new URLSearchParams({ find: find.value });
       const response = await fetch(`/folders?${query}`, { signal: request.signal });
-      if (!response.ok) throw new Error();
-      groups = await response.json();
+      if (response.ok) groups = await response.json();
+      else empty = await response.text() || fallback;
     } catch {
-      empty = 'Could not list folders.';
+      empty = fallback;
     }
     if (state !== current || current.filter !== request) return;
     current.filter = undefined;
@@ -123,6 +120,7 @@ export function makeNewSession(phone: MediaQueryList, started: (id: string) => v
     find.value = '';
     alert.textContent = '';
     folders.replaceChildren();
+    folderMessage.textContent = '';
     choices.replaceChildren(...Object.entries(tools).map(([key, name]) => radio('tool', key, name, key === 'claude')));
     void filter(state);
     if (!phone.matches) find.focus();

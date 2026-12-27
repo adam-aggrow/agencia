@@ -73,6 +73,89 @@ test('folder requests filter and group paths under a temporary home', async t =>
   assert.deepEqual(await folders('~/gone/'), []);
 });
 
+test('folder requests reread the configured starting folders and leave typed paths available', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'agencia-folders-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, 'home');
+  const socket = join(root, 'http.sock');
+  const configDir = join(home, '.config', 'agencia');
+  const config = join(configDir, 'config.json');
+  const xdg = join(root, 'xdg');
+  const env: NodeJS.ProcessEnv = {};
+  for (const path of [configDir, join(home, 'Projects', 'Alpha'), join(home, 'Workspaces', 'Beta'),
+    join(home, 'Other'), join(root, 'Elsewhere', 'Gamma'), join(xdg, 'agencia')]) {
+    await mkdir(path, { recursive: true });
+  }
+  await writeFile(join(home, 'file'), '');
+  const service = await startAgencia({
+    assets: new Map(), sessions: { home, proc: root, env }, scan: async () => [], getTailnet: async () => undefined,
+    bind: async server => {
+      server.listen(socket);
+      await once(server, 'listening');
+    },
+  });
+  t.after(() => service.close());
+
+  const get = (find = '') => send(socket, `/folders?${new URLSearchParams({ find })}`, { Host: host });
+  async function folders(find = '') {
+    const response = await get(find);
+    assert.equal(response.status, 200);
+    return JSON.parse(response.body);
+  }
+  const group = (heading: string, directory: string, ...names: string[]) => ({
+    heading, folders: names.map(name => ({ name, path: join(directory, name) })),
+  });
+  const projects = group('~/Projects', join(home, 'Projects'), 'Alpha');
+  const workspaces = group('~/Workspaces', join(home, 'Workspaces'), 'Beta');
+  const homeGroup = group('~', home, 'Other', 'Projects', 'Workspaces');
+  const elsewhere = join(root, 'Elsewhere');
+  const externalGroup = group(elsewhere, elsewhere, 'Gamma');
+
+  assert.deepEqual(await folders(), [projects, workspaces]);
+  await rm(join(home, 'Projects', 'Alpha'), { recursive: true });
+  assert.deepEqual(await folders(), [workspaces], 'An empty default directory is omitted.');
+  await rm(join(home, 'Projects'), { recursive: true });
+  assert.deepEqual(await folders(), [workspaces]);
+  await rm(join(home, 'Workspaces'), { recursive: true });
+  assert.deepEqual(await folders(), [group('~', home, 'Other')]);
+  await mkdir(join(home, 'Projects', 'Alpha'), { recursive: true });
+  await mkdir(join(home, 'Workspaces', 'Beta'), { recursive: true });
+
+  await writeFile(config, JSON.stringify({ futureSetting: ['ignored'] }));
+  assert.deepEqual(await folders(), [projects, workspaces]);
+  await writeFile(config, JSON.stringify({
+    folders: [elsewhere, '~/gone', '~/file', '~/Workspaces', join(home, 'Workspaces'), '~', '~/'], futureSetting: false,
+  }));
+  assert.deepEqual(await folders(), [externalGroup, workspaces, homeGroup]);
+  assert.deepEqual(await folders('AMM'), [externalGroup]);
+  await writeFile(config, '{"folders":[]}');
+  assert.deepEqual(await folders(), []);
+  assert.deepEqual(await folders('~/Projects/'), [projects]);
+
+  env.XDG_CONFIG_HOME = xdg;
+  const xdgConfig = join(xdg, 'agencia', 'config.json');
+  await writeFile(xdgConfig, '{"folders":["~/Projects"]}');
+  assert.deepEqual(await folders(), [projects]);
+  await writeFile(xdgConfig, '{"folders":["~/Workspaces"]}');
+  assert.deepEqual(await folders(), [workspaces]);
+
+  async function checkError(message: string) {
+    assert.deepEqual(await get(), { status: 500, body: message });
+    assert.deepEqual(await folders(`${elsewhere}/G`), [externalGroup]);
+    assert.deepEqual(await folders('~/Projects/A'), [projects]);
+    assert.deepEqual(await folders('~'), [{ heading: '~', folders: [{ name: '~', path: home }] }]);
+  }
+  await writeFile(xdgConfig, '{');
+  await checkError(`${xdgConfig} is not valid JSON.`);
+  for (const invalid of [null, '~/Projects', ['~/Projects', false], ['Projects'], ['~someone']]) {
+    await writeFile(xdgConfig, JSON.stringify({ folders: invalid }));
+    await checkError(`In ${xdgConfig}, folders must be a list of full paths, ~, or paths starting with ~/.`);
+  }
+  await rm(xdgConfig);
+  await mkdir(xdgConfig);
+  await checkError(`Could not read ${xdgConfig}.`);
+});
+
 async function sessionsFixture(t: TestContext, cold = false) {
   const f = await tmuxFixture(t, { cold });
   const proc = join(f.root, 'proc');

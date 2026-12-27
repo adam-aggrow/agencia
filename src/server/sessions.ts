@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { tools, type FolderGroup, type MoveSession, type StartSession, type StartedSession } from '../shared/messages.ts';
 import { isViewingSession, runTmux } from './agents.ts';
 import { resumeFlags, validConversationId } from './conversations.ts';
+import { readStartingFolders } from './settings.ts';
 
 export { resumeFlags, validConversationId } from './conversations.ts';
 
@@ -27,18 +28,29 @@ async function isFolder(path: string) {
   return (await stat(path).catch(() => undefined))?.isDirectory() ?? false;
 }
 
-export async function listFolders(find: string, home = homedir()): Promise<FolderGroup[]> {
+async function startingDirectories(home: string, env: NodeJS.ProcessEnv) {
+  const configured = await readStartingFolders(home, env).catch((error: Error) => {
+    throw new SessionError(error.message, 500);
+  });
+  if (configured) return configured.map(path => path.replace(/\/+$/, '') || sep);
+
+  const defaults = [join(home, 'Projects'), join(home, 'Workspaces')];
+  const exists = await Promise.all(defaults.map(isFolder));
+  const directories = defaults.filter((_, index) => exists[index]);
+  return directories.length ? directories : [home];
+}
+
+export async function listFolders(find: string, home = homedir(), env = process.env): Promise<FolderGroup[]> {
   if (find === '~') return await isFolder(home) ? [{ heading: '~', folders: [{ name: '~', path: home }] }] : [];
 
   const pathSearch = find.startsWith('/') || find.startsWith('~/');
   const slash = find.lastIndexOf('/');
   const search = (pathSearch ? find.slice(slash + 1) : find).toLowerCase();
   const directory = find.slice(0, slash) || sep;
-  const directories = pathSearch
-    ? [directory.startsWith('~') ? home + directory.slice(1) : directory]
-    : [join(home, 'Projects'), join(home, 'Workspaces')];
+  const directories = pathSearch ? [directory] : await startingDirectories(home, env);
+  const paths = new Set(directories.map(path => path.startsWith('~') ? home + path.slice(1) : path));
 
-  const groups = await Promise.all(directories.map(async path => {
+  const groups = await Promise.all(Array.from(paths, async path => {
     const entries = await readdir(path, { withFileTypes: true }).catch(() => []);
     const matches = await Promise.all(entries.map(async entry => {
       const name = entry.name;

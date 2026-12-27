@@ -84,7 +84,10 @@
           <h2 id="folder-label">Folder</h2>
           <input id="find" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-labelledby="folder-label" placeholder="Filter, or type a path such as ~/">
         </div>
-        <div class="folders" id="folders" role="radiogroup" aria-labelledby="folder-label"></div>
+        <div class="folders">
+          <div id="folders" role="radiogroup" aria-labelledby="folder-label"></div>
+          <p class="none" id="folder-message" role="alert"></p>
+        </div>
         <div class="start">
           <h2 id="tool-label">Agent</h2>
           <div class="tools" id="tools" role="radiogroup" aria-labelledby="tool-label"></div>

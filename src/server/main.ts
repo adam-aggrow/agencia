@@ -195,8 +195,14 @@ export async function startAgencia({
       const json = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
       if (request.method === 'GET' && path === '/folders') {
         const find = new URLSearchParams(query).get('find') ?? '';
-        const groups = await listFolders(find, sessions?.home);
-        response.writeHead(200, json).end(JSON.stringify(groups));
+        try {
+          const groups = await listFolders(find, sessions?.home, sessions?.env);
+          response.writeHead(200, json).end(JSON.stringify(groups));
+        } catch (error) {
+          const status = error instanceof SessionError ? error.status : 500;
+          const message = error instanceof SessionError ? error.message : 'Could not list folders.';
+          response.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }).end(message);
+        }
         return;
       }
       const action = /^\/sessions\/(\d+-\d+)\/(unload|reload|remove|rename|read|move|hold|images)$/.exec(path);

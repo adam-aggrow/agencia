@@ -1,6 +1,7 @@
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { imageExtensions, pasteInterval, type SavedImage, type TerminalInput } from '../shared/messages.ts';
+import { installSelection } from './terminal-selection.ts';
 
 // Wait two seconds between retries so a sleeping phone does not flood the server.
 export const retryDelay = 2_000;
@@ -115,6 +116,7 @@ export function makeTerminal(host: HTMLElement, keys: HTMLElement, ctrl: HTMLEle
     theme: {
       background: '#141517', foreground: '#D9DBDE', cursor: '#D9DBDE',
       cursorAccent: '#141517', brightBlack: '#9298A1', brightWhite: '#FFFFFF',
+      selectionBackground: '#425781', selectionInactiveBackground: '#425781', selectionForeground: '#F4F7FF',
       red: '#FF9AA6', brightRed: '#FF9AA6', green: '#7FD39B', brightGreen: '#7FD39B',
       blue: '#9DBBFF', brightBlue: '#9DBBFF', yellow: '#F0A060', brightYellow: '#F0A060',
     },
@@ -122,6 +124,11 @@ export function makeTerminal(host: HTMLElement, keys: HTMLElement, ctrl: HTMLEle
   const fit = new FitAddon();
   terminal.loadAddon(fit);
   terminal.open(host);
+  const mac = /Mac/.test(navigator.platform);
+  const selection = installSelection(terminal, mac);
+  terminal.attachCustomKeyEventHandler(event => selection.allowKey(event) && !browserPaste(event, mac));
+  host.addEventListener('compositionstart', selection.clear, { capture: true });
+  host.addEventListener('paste', selection.clear, { capture: true });
 
   let selected: string | undefined;
   let socket: WebSocket | undefined;
@@ -144,8 +151,6 @@ export function makeTerminal(host: HTMLElement, keys: HTMLElement, ctrl: HTMLEle
     pasteMessage = message;
     showMessage();
   });
-  const mac = /Mac/.test(navigator.platform);
-  terminal.attachCustomKeyEventHandler(event => !browserPaste(event, mac));
 
   function setCtrl(pressed: boolean) {
     ctrlPressed = pressed;
@@ -188,6 +193,7 @@ export function makeTerminal(host: HTMLElement, keys: HTMLElement, ctrl: HTMLEle
 
   function select(id: string | undefined) {
     if (id === selected) return;
+    selection.reset();
     selected = id;
     clearTimeout(retry);
     socket?.close();

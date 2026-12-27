@@ -37,7 +37,9 @@ You need:
   browser can open the page.
 - Node.js 26 and tmux 3.6. Those are the versions it's used with; older ones are untested.
 - Build tools (Python 3, `make` and a C++ compiler), in case `node-pty` has to be compiled.
-- At least one of the agents, and Tailscale if you want to reach the page from other devices.
+- At least one of the agents.
+- [Tailscale](https://tailscale.com/download), recommended, on this machine and on the devices you'll use.
+  Agencia works without it, but only in a browser on this machine.
 
 ```sh
 git clone https://github.com/adam-aggrow/agencia.git ~/Projects/agencia
@@ -46,7 +48,10 @@ npm ci
 npm start
 ```
 
-Open <http://127.0.0.1:8767>. From another device on your tailnet, use `http://<machine-name>:8767`.
+Open `http://<machine-name>:8767`, using the machine's Tailscale name. Prefer that address even on the
+machine itself: the same bookmark then works on all your devices. Without Tailscale, open
+<http://127.0.0.1:8767>.
+
 Type the `http://`: there's no https, and some browsers try it first.
 
 ### Start your agents inside tmux
@@ -89,6 +94,8 @@ To start it at boot, before you log in, run `loginctl enable-linger`.
 
 ## Tell your agents about it
 
+### Say who they're waiting on
+
 Agencia works without this, but one added instruction makes the statuses much more reliable. When an
 agent stops, Agencia reads the end of its last reply. Without a clear sign, it has to guess: a question
 in the last paragraph counts as "Needs you", so "Want me to tidy that up too?" looks as urgent as a real
@@ -111,6 +118,24 @@ End every reply to me with a line of its own:
 
 It must be the last line of the reply. Keep the words "Waiting on you" as they are, even if your
 instructions call you by name.
+
+### Links that open on every device
+
+You can click the links in an agent's replies. A `localhost` link only opens on the machine the agent
+runs on, though, so it fails on your phone or laptop. If you use Tailscale, tell your agents to prefer
+that address:
+
+```text
+When you give me a link to something on this machine, prefer its Tailscale address over localhost or
+127.0.0.1, so it also opens on my other devices. For a page you serve yourself, listen on the Tailscale
+address (`tailscale ip -4`), not on every address, and link to that. If something only opens on this
+machine, say so beside the link.
+Never expose this machine to the internet with `tailscale funnel` or a port forward.
+```
+
+Anyone your tailnet lets reach this machine may be able to open those pages too.
+
+### Several agents at once
 
 If you often run several agents at once, these help too:
 

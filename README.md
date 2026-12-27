@@ -15,7 +15,8 @@ It finds Claude Code, Codex, Grok Build, Antigravity and OpenCode.
 - **Unloads and reloads sessions.** Close an agent to free memory, then pick up the same conversation
   later. Sessions running before a reboot are listed too, ready to reload.
 - **Keeps the list tidy.** Rename sessions, drag them into order, mark them as read or put them on hold.
-- **Pastes and copies.** Paste text or images into an agent, and highlight its text to copy.
+- **Pastes, copies and opens links.** Paste text or images into an agent, highlight its text to copy, and
+  click the links in its replies.
 
 There's no database and no account, and no agent's settings are changed.
 

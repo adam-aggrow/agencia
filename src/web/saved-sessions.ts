@@ -45,7 +45,8 @@ export function makeSavedSessions(
       }
       operation.done = action === 'unload';
     } catch (error) {
-      if (current === view) alert.textContent = error instanceof Error ? error.message : fallback;
+      // When the connection drops, the browser throws a TypeError with its own wording.
+      if (current === view) alert.textContent = error instanceof Error && !(error instanceof TypeError) ? error.message : fallback;
     } finally {
       if (!operation.done || view.agent?.id === id && view.agent.status === 'unloaded') pending.delete(id);
       changed();

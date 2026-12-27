@@ -105,7 +105,7 @@ export function makeNewSession(phone: MediaQueryList, started: (id: string) => v
       if (state === current) started(session.id);
     } catch (error) {
       if (state !== current) return;
-      alert.textContent = error instanceof Error ? error.message : fallback;
+      alert.textContent = error instanceof Error && !(error instanceof TypeError) ? error.message : fallback;
       current.starting = false;
       updateButton(current);
     }

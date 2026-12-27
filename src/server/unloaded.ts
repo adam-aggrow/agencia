@@ -456,8 +456,8 @@ export function createUnloadedSessions(
       if (!moved) throw new SessionError('That session could not be found.', 404);
       const order = movedOrder(agents, moved, move, places);
       if (!order) throw new SessionError('The sessions beside that position have gone. Try moving the session again.', 409);
-      const savedIds = new Set(entries.map(entry => entry.id));
-      if ([...order.keys()].some(id => !savedIds.has(id))) {
+      // Another session may not have a record yet. It stays unplaced instead of blocking every move.
+      if (!entries.some(entry => entry.id === id)) {
         throw new SessionError('Could not save the order yet. Try moving the session again.', 409);
       }
       return entries.map(entry => order.has(entry.id) ? { ...entry, place: order.get(entry.id) } : entry);

@@ -9,7 +9,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import type { AgentList } from '../shared/messages.ts';
 import { agentList, createAgentScanner, runTmux, type AgentRecord } from './agents.ts';
 import { createConversationFinder } from './conversations.ts';
-import { createSessionStarter, listFolders, readMoveRequest, readRenameRequest, readStartRequest, SessionError } from './sessions.ts';
+import { createSessionStarter, listFolders, readHoldRequest, readMoveRequest, readRenameRequest, readStartRequest, SessionError } from './sessions.ts';
 import { connectTerminal, validSize } from './terminal.ts';
 import { createUnloadedSessions } from './unloaded.ts';
 
@@ -150,9 +150,9 @@ export async function startAgencia({
         agents = new Map(records.map(record => [record.agent.id, record]));
         if (scan) conversations.forgetExcept(new Set(agents.keys()));
       }
-      const { running, unloaded, places } = await saved.list(records);
+      const { running, unloaded, placements } = await saved.list(records);
       if (stopped) return;
-      snapshot = agentList(running, unloaded, places);
+      snapshot = agentList(running, unloaded, placements);
       list = JSON.stringify(snapshot);
       viewers.forEach((viewer, socket) => {
         if (alwaysSend) viewer.sent = undefined;
@@ -197,7 +197,7 @@ export async function startAgencia({
         response.writeHead(200, json).end(JSON.stringify(groups));
         return;
       }
-      const action = /^\/sessions\/(\d+-\d+)\/(unload|reload|remove|rename|read|move)$/.exec(path);
+      const action = /^\/sessions\/(\d+-\d+)\/(unload|reload|remove|rename|read|move|hold)$/.exec(path);
       if (request.method === 'POST' && (path === '/sessions' || action)) {
         if (stopped || !sameOrigin(host, request.headers.origin)) {
           response.writeHead(403).end();
@@ -228,6 +228,12 @@ export async function startAgencia({
               const move = await readMoveRequest(request);
               await refreshAgents();
               await saved.moveSession(id, move, () => [...agents.values()]);
+              await refreshAgents({ rescan: false, alwaysSend: true });
+              response.writeHead(204).end();
+            } else if (kind === 'hold') {
+              const hold = await readHoldRequest(request);
+              await refreshAgents();
+              await saved.holdSession(id, hold);
               await refreshAgents({ rescan: false, alwaysSend: true });
               response.writeHead(204).end();
             } else {

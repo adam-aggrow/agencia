@@ -23,9 +23,11 @@
         </div>
       </div>
       <p class="action-error header-error" id="list-error" role="alert"></p>
-      <div class="move-status" id="move-status" role="status"></div>
+      <div class="visually-hidden" id="move-status" role="status"></div>
       <div class="list" id="list">
         <ul id="sessions"></ul>
+        <div class="split" id="hold-split" hidden>On hold</div>
+        <ul id="hold" aria-labelledby="hold-split" hidden></ul>
         <div class="split" id="split" hidden>Other agents</div>
         <ul id="other" aria-labelledby="split" hidden></ul>
       </div>
@@ -50,6 +52,10 @@
           <button class="act read" id="read" aria-label="Mark as read" title="Mark as read" hidden>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>
             <span>Mark as read</span>
+          </button>
+          <button class="act hold" id="hold-session" type="button" aria-label="Hold" aria-pressed="false" title="Hold" hidden>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 5v14m6-14v14"/></svg>
+            <span>Hold</span>
           </button>
           <button class="act" id="unload" hidden>Unload</button>
         </div>
@@ -106,7 +112,7 @@
   </dialog>
   <template id="row">
     <li>
-      <button class="row"><span class="mark" aria-hidden="true"></span><span class="name"></span><span class="age"></span><span class="sub"><span class="status"></span><span class="location"></span></span></button>
+      <button class="row"><span class="mark" aria-hidden="true"></span><span class="name"></span><span class="age"></span><span class="sub"><span class="status"><span class="status-label"></span><span class="visually-hidden background-label" hidden>, still working in the background</span></span><span class="location"></span></span></button>
     </li>
   </template>
 </body>

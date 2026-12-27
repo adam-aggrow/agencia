@@ -23,6 +23,7 @@ interface SavedSession extends Session {
   boot?: string;
   read?: number;
   place?: number;
+  hold?: true;
 }
 
 const exec = promisify(execFile);
@@ -41,7 +42,7 @@ const exitHistory = '-12';
 
 function isSavedSession(entry: unknown): entry is SavedSession {
   if (!entry || typeof entry !== 'object') return false;
-  const { id, tool, folder, name, title, savedAt, conversation, boot, read, place } = entry as Partial<SavedSession>;
+  const { id, tool, folder, name, title, savedAt, conversation, boot, read, place, hold } = entry as Partial<SavedSession>;
   return typeof id === 'string' && /^\d+-\d+$/.test(id) &&
     typeof tool === 'string' && Object.hasOwn(tools, tool) &&
     typeof folder === 'string' && !folder.includes('\0') && isAbsolute(folder) &&
@@ -50,6 +51,7 @@ function isSavedSession(entry: unknown): entry is SavedSession {
     (conversation === undefined || validConversationId(conversation)) &&
     (read === undefined || Number.isFinite(read)) &&
     (place === undefined || (Number.isSafeInteger(place) && place >= 0)) &&
+    (hold === undefined || hold === true) &&
     (boot === undefined || (typeof boot === 'string' && boot.length > 0));
 }
 
@@ -71,7 +73,7 @@ function canMarkRead(agent: Agent) {
 }
 
 function currentRead(agent: Agent | undefined, read: number | undefined) {
-  if (agent?.status === 'working' || (read !== undefined && agent && canMarkRead(agent) &&
+  if ((agent?.status === 'working' && !agent.background) || (read !== undefined && agent && canMarkRead(agent) &&
     agent.statusSince !== undefined && agent.statusSince > read)) return;
   return read;
 }
@@ -164,7 +166,7 @@ export function createUnloadedSessions(
     return changeSaved(entries => {
       const remaining = entries.filter(item => item.id !== id);
       const before = entries.find(item => item.id === id);
-      if (entry) remaining.push({ ...entry, read: before?.read, place: before?.place });
+      if (entry) remaining.push({ ...entry, read: before?.read, place: before?.place, hold: before?.hold });
       return remaining;
     });
   }
@@ -191,7 +193,7 @@ export function createUnloadedSessions(
         const read = currentRead(record.agent, before?.read);
         changed ||= !before || before.name !== session.name || before.folder !== session.folder ||
           before.conversation !== conversation || before.read !== read;
-        next.set(id, { ...session, id, conversation, boot, read, place: before?.place, savedAt: before?.savedAt ?? Date.now() });
+        next.set(id, { ...before, ...session, id, conversation, boot, read, savedAt: before?.savedAt ?? Date.now() });
       }
       const ended = await Promise.all(entries.filter(entry =>
         entry.boot === boot && !present.has(entry.id) && !busy.has(entry.id),
@@ -238,7 +240,7 @@ export function createUnloadedSessions(
       const current = findAgent(id);
       if (!current?.session || before?.read === read || (before && before.boot !== boot) ||
         currentRead(current.agent, read) === undefined) return;
-      const entry = { ...current.session, id, boot, read, place: before?.place, savedAt: before?.savedAt ?? Date.now(),
+      const entry = { ...before, ...current.session, id, boot, read, savedAt: before?.savedAt ?? Date.now(),
         conversation: before?.conversation ?? await conversations.find(current) };
       return [...entries.filter(entry => entry.id !== id), entry];
     }), true);
@@ -396,12 +398,13 @@ export function createUnloadedSessions(
         const remaining = entries.filter(entry => entry.id !== id);
         const next = started && findAgent(started.id);
         const saved = entries.find(entry => entry.id === id);
-        if (next && saved && (saved.read !== undefined || saved.place !== undefined)) {
+        if (next && saved && (saved.read !== undefined || saved.place !== undefined || saved.hold)) {
           const before = remaining.find(entry => entry.id === next.agent.id);
           const read = currentRead(next.agent, saved.read);
           if (before) {
             before.read ??= read;
             before.place ??= saved.place;
+            before.hold ??= saved.hold;
           } else if (runningBoot) remaining.push({ ...saved, ...next.session, id: next.agent.id, boot: runningBoot,
             savedAt: Date.now(), read });
         }
@@ -432,7 +435,7 @@ export function createUnloadedSessions(
         observedPrompts.delete(id);
       }
       if (read !== undefined && read === agent.statusSince && canMarkRead(agent)) {
-        agent = { ...agent, status: 'idle' };
+        agent = { ...agent, status: agent.background ? 'working' : 'idle' };
       }
       return agent === record.agent ? record : { ...record, agent };
     });
@@ -442,27 +445,43 @@ export function createUnloadedSessions(
     const unloaded: Agent[] = saved.filter(entry => isUnloaded(entry, boot) && !present.has(entry.id) && !unloading.has(entry.id))
       .reverse().sort((a, b) => b.savedAt - a.savedAt).map(entry => ({
         id: entry.id, tool: tools[entry.tool], ...displayedSession(entry.name, entry.title, basename(entry.folder) || '/'),
-        status: 'unloaded', live: false, group: 'sessions', hasConversation: Boolean(entry.conversation),
+        status: 'unloaded', live: false, background: false, unloaded: true, group: 'sessions',
+        hasConversation: Boolean(entry.conversation),
       }));
-    const places = new Map(saved.flatMap(({ id, place }) => place === undefined ? [] : [[id, place] as const]));
-    return { running, unloaded, places };
+    return { running, unloaded, placements: byId };
+  }
+
+  function holdSession(id: string, hold: boolean) {
+    return whileIdle(id, () => changeSaved(async entries => {
+      const entry = entries.find(entry => entry.id === id);
+      const running = findAgent(id);
+      if (running ? !running.pane : !entry || !isUnloaded(entry, await bootId)) {
+        throw new SessionError('That session could not be found.', 404);
+      }
+      if (!entry) throw new SessionError('Could not save the session yet. Try again.', 409);
+      if (Boolean(entry.hold) === hold) return;
+      return entries.map(item => item === entry ? { ...entry, hold: hold ? true : undefined } : item);
+    }), true);
   }
 
   function moveSession(id: string, move: MoveSession, records: () => AgentRecord[]) {
-    return changeSaved(async entries => {
-      const { running, unloaded, places } = await list(records(), entries);
-      const { agents } = agentList(running, unloaded, places);
-      const moved = agents.find(agent => agent.id === id && agent.group === 'sessions');
+    return whileIdle(id, () => changeSaved(async entries => {
+      const { running, unloaded, placements } = await list(records(), entries);
+      const { agents } = agentList(running, unloaded, placements);
+      const moved = running.find(({ agent }) => agent.id === id && agent.group === 'sessions')?.agent ??
+        unloaded.find(agent => agent.id === id);
       if (!moved) throw new SessionError('That session could not be found.', 404);
-      const order = movedOrder(agents, moved, move, places);
+      const order = movedOrder(agents, moved, move, placements);
       if (!order) throw new SessionError('The sessions beside that position have gone. Try moving the session again.', 409);
-      const savedIds = new Set(entries.map(entry => entry.id));
-      if ([...order.keys()].some(id => !savedIds.has(id))) {
+      if ([...order.keys()].some(id => !placements.has(id))) {
         throw new SessionError('Could not save the order yet. Try moving the session again.', 409);
       }
-      return entries.map(entry => order.has(entry.id) ? { ...entry, place: order.get(entry.id) } : entry);
-    });
+      const hold = move.section === 'hold' ? true : undefined;
+      return entries.map(entry => order.has(entry.id)
+        ? { ...entry, place: order.get(entry.id), hold: entry.id === id ? hold : entry.hold }
+        : entry);
+    }), true);
   }
 
-  return { list, remember, unload, actOnSaved, renameSession, markRead, moveSession };
+  return { list, remember, unload, actOnSaved, renameSession, markRead, holdSession, moveSession };
 }

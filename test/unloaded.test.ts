@@ -64,7 +64,8 @@ test('the server orders tmux sessions, newest unloaded sessions, and outside age
     { ...saved, id: '32-1', savedAt: 2 },
   ]));
   const record = (id: string, status: Agent['status'], group: Agent['group']): AgentRecord => ({
-    agent: { id, tool: 'Codex', name: id, detail: 'Title', live: group === 'sessions', status, group },
+    agent: { id, tool: 'Codex', name: id, detail: 'Title', live: group === 'sessions', unloaded: false, background: false,
+      status, group },
   });
   const records = [
     record('23-1', 'idle', 'other'), record('31-1', 'working', 'sessions'), record('22-1', 'needs', 'other'),
@@ -107,7 +108,7 @@ exit 1
     await writeFile(join(number, 'stat'), `${pid} (grok) ${fields.join(' ')}\n`);
     records.push({
       agent: { id: `${pid}-123`, tool: 'Grok Build', name: `Session ${pid}`, detail: 'Task',
-        status: 'running', group: 'sessions', live: true },
+        status: 'running', group: 'sessions', live: true, unloaded: false, background: false },
       pane: { pane: `%${pid}`, window: `@${pid}`, session: `$${pid}` },
       session: { tool: 'grok', name: `Session ${pid}`, folder: home, title: 'Task' },
     });
@@ -158,7 +159,7 @@ test('a saved mark restores the age of a pane prompt with no timestamp', async t
   const id = '31-123';
   const record: AgentRecord = {
     agent: { id, tool: 'Codex', name: 'Session', detail: 'Task', status: 'needs', midTask: true,
-      group: 'sessions', live: true },
+      group: 'sessions', live: true, unloaded: false, background: false },
     pane: { pane: '%1', window: '@1', session: '$1' },
     session: { tool: 'codex', name: 'Session', folder: home, title: 'Task' },
   };

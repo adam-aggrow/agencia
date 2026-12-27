@@ -112,13 +112,22 @@ export async function readRenameRequest(request: IncomingMessage) {
 }
 
 export async function readMoveRequest(request: IncomingMessage): Promise<MoveSession> {
-  const message = 'Send the sessions on either side of the new position.';
+  const message = 'Send the section and the sessions on either side of the new position.';
   const input = await readSessionRequest(request, message) as Partial<Record<keyof MoveSession, unknown>> | null;
-  const { previous, next } = input ?? {};
+  const { section, previous, next } = input ?? {};
   const neighbour = (value: unknown): value is string | null =>
     value === null || (typeof value === 'string' && /^\d+-\d+$/.test(value));
-  if (!neighbour(previous) || !neighbour(next)) throw new SessionError(message, 400);
-  return { previous, next };
+  if ((section !== 'sessions' && section !== 'hold') || !neighbour(previous) || !neighbour(next)) {
+    throw new SessionError(message, 400);
+  }
+  return { section, previous, next };
+}
+
+export async function readHoldRequest(request: IncomingMessage) {
+  const message = 'Send whether to put the session on hold.';
+  const input = await readSessionRequest(request, message) as { hold?: unknown } | null;
+  if (typeof input?.hold !== 'boolean') throw new SessionError(message, 400);
+  return input.hold;
 }
 
 export function duplicateSessionName(name: string) {

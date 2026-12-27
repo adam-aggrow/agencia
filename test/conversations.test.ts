@@ -17,7 +17,7 @@ async function fixture(t: TestContext, tool: 'codex' | 'opencode' | 'claude') {
   await mkdir(join(proc, '42'), { recursive: true });
   const record: AgentRecord = {
     agent: { id: '42-123', tool: tools[tool], name: 'Session', detail: 'Task',
-      live: true, status: 'idle', group: 'sessions' },
+      live: true, unloaded: false, background: false, status: 'idle', group: 'sessions' },
     session: { tool, folder, name: 'Session', title: 'Task' },
   };
   const finder = createConversationFinder(home, proc);

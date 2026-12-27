@@ -79,7 +79,7 @@ test('HTTP and WebSocket access checks use only the allowed hosts and same origi
   const [snapshot] = await once(client, 'message');
   assert.deepEqual(JSON.parse(snapshot.toString()), { agents: [], needsCount: 0 });
   const agent = { id: '42-100', tool: 'Claude Code', name: 'Fake agent', detail: 'test',
-    status: 'needs', live: false, group: 'other' } as const;
+    status: 'needs', live: false, unloaded: false, background: false, group: 'other' } as const;
   records = [{ agent }];
   const [updated] = await once(client, 'message', { signal: AbortSignal.timeout(3_000) });
   assert.deepEqual(JSON.parse(updated.toString()), { agents: [agent], needsCount: 1 });
@@ -112,7 +112,7 @@ test('an agent outside tmux is markable and its mark ends when Agencia restarts'
   const headers = { Host: host, Origin: `http://${host}` };
   const agent = {
     id: '42-100', tool: 'Claude Code', name: 'Outside', detail: 'test', status: 'done',
-    statusSince: 1234, midTask: false, live: false, group: 'other',
+    statusSince: 1234, midTask: false, live: false, unloaded: false, background: false, group: 'other',
   } as const;
 
   async function run(name: string) {

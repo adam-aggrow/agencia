@@ -1,4 +1,4 @@
-import type { MoveSession } from '../shared/messages.ts';
+import type { MoveSession, SessionSection } from '../shared/messages.ts';
 
 // Let a slightly unsteady click through and leave ordinary touch swipes to the browser.
 const slop = 5;
@@ -36,15 +36,17 @@ export function placeRow(group: HTMLElement, row: HTMLElement, before: Element |
   }
 }
 
-function neighbours(row: HTMLElement): MoveSession {
+function neighbours(row: HTMLElement, hold: HTMLElement): MoveSession {
   return {
+    section: row.parentElement === hold ? 'hold' : 'sessions',
     previous: (row.previousElementSibling as HTMLElement | null)?.dataset.session ?? null,
     next: (row.nextElementSibling as HTMLElement | null)?.dataset.session ?? null,
   };
 }
 
 export function makeSessionArrangement(
-  list: HTMLElement, sessions: HTMLElement, status: HTMLElement, restore: () => void,
+  list: HTMLElement, sections: Record<SessionSection, HTMLElement>, divider: HTMLElement,
+  status: HTMLElement, restore: () => void,
   refresh: () => void, error: (message: string) => void,
 ) {
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -52,9 +54,18 @@ export function makeSessionArrangement(
   let blockClick = false;
   let pending: { phase: 'saving' | 'refreshing'; announce?: HTMLLIElement } | undefined;
 
+  function showHold(show: boolean) {
+    sections.hold.hidden = divider.hidden = !show;
+  }
+
+  function restoreRows() {
+    restore();
+    showHold(Boolean(sections.hold.childElementCount));
+  }
+
   function rowAt(target: EventTarget | null) {
     const row = target instanceof Element ? target.closest<HTMLLIElement>('li[data-session]') : null;
-    return row?.parentElement === sessions ? row : undefined;
+    return row?.parentElement === sections.sessions || row?.parentElement === sections.hold ? row : undefined;
   }
 
   async function save(row: HTMLLIElement, announce = false) {
@@ -64,7 +75,7 @@ export function makeSessionArrangement(
     const fallback = 'Could not move the session.';
     try {
       const response = await fetch(`/sessions/${row.dataset.session}/move`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(neighbours(row)),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(neighbours(row, sections.hold)),
       });
       if (!response.ok) throw new Error(await response.text() || fallback);
       pending.phase = 'refreshing';
@@ -73,7 +84,7 @@ export function makeSessionArrangement(
       refresh();
     } catch (failure) {
       pending = undefined;
-      restore();
+      restoreRows();
       error(failure instanceof Error && !(failure instanceof TypeError) ? failure.message : fallback);
     }
   }
@@ -88,26 +99,33 @@ export function makeSessionArrangement(
         const down = Math.max(0, y - (view.bottom - edge));
         const up = Math.max(0, (view.top + edge) - y);
         const speed = Math.max(-1, Math.min(1, (down - up) / edge));
-        const remaining = Math.max(0, sessions.getBoundingClientRect().bottom - view.bottom);
+        const remaining = Math.max(0, sections.hold.getBoundingClientRect().bottom - view.bottom);
         list.scrollTop += Math.min(scrollStep * speed, remaining);
       }
     }
-    const bounds = sessions.getBoundingClientRect();
     const height = row.getBoundingClientRect().height;
-    const top = Math.max(bounds.top, Math.min(bounds.bottom - height, y - drag.offset));
-    const rows = Array.from(sessions.children);
-    const from = rows.indexOf(row);
-    const to = rows.findIndex(item => top + height / 2 < item.getBoundingClientRect().bottom);
-    if (to >= 0 && from !== to) {
-      const shifted = reducedMotion.matches ? [] : rows.slice(Math.min(from, to), Math.max(from, to) + 1)
+    const top = Math.max(sections.sessions.getBoundingClientRect().top,
+      Math.min(sections.hold.getBoundingClientRect().bottom - height, y - drag.offset));
+    const center = top + height / 2;
+    const line = divider.getBoundingClientRect();
+    const destination = center < (line.top + line.bottom) / 2 ? sections.sessions : sections.hold;
+    const before = Array.from(destination.children).find(item => {
+      if (item === row) return false;
+      const bounds = item.getBoundingClientRect();
+      return center < (bounds.top + bounds.bottom) / 2;
+    }) ?? null;
+    if (row.parentElement !== destination || row.nextElementSibling !== before) {
+      const shifted = reducedMotion.matches ? [] : [...sections.sessions.children, ...sections.hold.children]
         .filter(item => item !== row).map(item => {
           const button = item.firstElementChild!;
           return { item, button, top: button.getBoundingClientRect().top };
         });
-      placeRow(sessions, row, rows[to + Number(from < to)] ?? null);
+      placeRow(destination, row, before);
       for (const { item, button, top } of shifted) {
+        const distance = top - item.getBoundingClientRect().top;
+        if (!distance) continue;
         button.getAnimations().forEach(animation => animation.cancel());
-        button.animate([{ transform: `translateY(${top - item.getBoundingClientRect().top}px)` },
+        button.animate([{ transform: `translateY(${distance}px)` },
           { transform: 'translateY(0)' }], { duration: slideTime, easing: 'ease-out' });
       }
     }
@@ -116,10 +134,14 @@ export function makeSessionArrangement(
 
   function start(current: Press) {
     blockClick = true;
-    if (current.source === 'mouse') sessions.setPointerCapture(current.pointer);
-    const drag = { offset: current.startY - current.row.getBoundingClientRect().top, frame: 0, from: neighbours(current.row) };
+    if (current.source === 'mouse') list.setPointerCapture(current.pointer);
+    const bounds = current.row.getBoundingClientRect();
+    const drag = { offset: current.startY - bounds.top, frame: 0, from: neighbours(current.row, sections.hold) };
     current.drag = drag;
     current.row.classList.add('moving-row');
+    list.style.setProperty('--moving-row-height', `${bounds.height}px`);
+    list.classList.add('dragging');
+    showHold(true);
     const draw = () => {
       if (press !== current) return;
       if (!current.row.offsetHeight) {
@@ -140,14 +162,17 @@ export function makeSessionArrangement(
     const { drag, row, button } = current;
     if (!drag) return;
     cancelAnimationFrame(drag.frame);
-    if (current.source === 'mouse' && sessions.hasPointerCapture(current.pointer)) {
-      sessions.releasePointerCapture(current.pointer);
+    if (current.source === 'mouse' && list.hasPointerCapture(current.pointer)) {
+      list.releasePointerCapture(current.pointer);
     }
     row.classList.remove('moving-row');
     button.style.transform = '';
-    const at = neighbours(row);
-    if (drop && (at.previous !== drag.from.previous || at.next !== drag.from.next)) void save(row);
-    else restore();
+    list.classList.remove('dragging');
+    const at = neighbours(row, sections.hold);
+    if (drop && (at.section !== drag.from.section || at.previous !== drag.from.previous || at.next !== drag.from.next)) {
+      showHold(Boolean(sections.hold.childElementCount));
+      void save(row);
+    } else restoreRows();
   }
 
   function prepare(target: EventTarget | null, source: Press['source'], pointer: number, x: number, y: number) {
@@ -168,7 +193,7 @@ export function makeSessionArrangement(
     else start(current);
   }
 
-  sessions.addEventListener('pointerdown', event => {
+  list.addEventListener('pointerdown', event => {
     if (event.pointerType !== 'touch' && event.button === 0) {
       prepare(event.target, 'mouse', event.pointerId, event.clientX, event.clientY);
     }
@@ -185,12 +210,12 @@ export function makeSessionArrangement(
   window.addEventListener('pointercancel', event => {
     if (press?.source === 'mouse' && press.pointer === event.pointerId) finish();
   });
-  sessions.addEventListener('touchstart', event => {
+  list.addEventListener('touchstart', event => {
     if (event.touches.length !== 1) return finish();
     const touch = event.changedTouches[0];
     prepare(event.target, 'touch', touch.identifier, touch.clientX, touch.clientY);
   }, { passive: true });
-  sessions.addEventListener('touchmove', event => {
+  list.addEventListener('touchmove', event => {
     if (press?.source !== 'touch') return;
     if (event.touches.length !== 1) return finish();
     const touch = event.touches[0];
@@ -201,7 +226,7 @@ export function makeSessionArrangement(
     }
     move(press, touch.clientX, touch.clientY);
   }, { passive: false });
-  sessions.addEventListener('touchend', event => {
+  list.addEventListener('touchend', event => {
     if (press?.source !== 'touch') return;
     const touch = Array.from(event.changedTouches).find(touch => touch.identifier === press?.pointer);
     if (!touch) return;
@@ -210,15 +235,15 @@ export function makeSessionArrangement(
     position(press, false);
     finish(true);
   }, { passive: false });
-  sessions.addEventListener('touchcancel', () => { if (press?.source === 'touch') finish(); });
+  list.addEventListener('touchcancel', () => { if (press?.source === 'touch') finish(); });
   window.addEventListener('blur', () => finish());
   window.addEventListener('pagehide', () => finish());
-  sessions.addEventListener('contextmenu', event => {
+  list.addEventListener('contextmenu', event => {
     if (rowAt(event.target) && (press?.source === 'touch' || (event as PointerEvent).pointerType === 'touch')) {
       event.preventDefault();
     }
   });
-  sessions.addEventListener('click', event => {
+  list.addEventListener('click', event => {
     if (!blockClick || !event.detail) return;
     event.preventDefault();
     event.stopPropagation();
@@ -230,7 +255,7 @@ export function makeSessionArrangement(
       finish();
     }
   });
-  sessions.addEventListener('keydown', event => {
+  list.addEventListener('keydown', event => {
     if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
       (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
     const row = rowAt(event.target);
@@ -238,26 +263,36 @@ export function makeSessionArrangement(
     event.preventDefault();
     if (pending || press) return;
     const up = event.key === 'ArrowUp';
+    const group = row.parentElement!;
     const adjacent = up ? row.previousElementSibling : row.nextElementSibling;
-    if (!adjacent) return;
-    placeRow(sessions, row, up ? adjacent : adjacent.nextElementSibling);
+    if (adjacent) {
+      placeRow(group, row, up ? adjacent : adjacent.nextElementSibling);
+    } else if (up && group === sections.hold) {
+      placeRow(sections.sessions, row, null);
+      showHold(Boolean(sections.hold.childElementCount));
+    } else if (!up && group === sections.sessions) {
+      showHold(true);
+      placeRow(sections.hold, row, sections.hold.firstElementChild);
+    } else return;
     void save(row, true);
   });
 
   return {
     render(fresh: boolean) {
-      if (press && (press.row.parentElement !== sessions || press.button.classList.contains('off') !== press.unloaded)) finish();
+      if (press && (!rowAt(press.row) || press.button.classList.contains('off') !== press.unloaded)) finish();
       if (press?.drag) return;
       const confirmed = fresh && pending?.phase === 'refreshing' ? pending : undefined;
       if (confirmed) pending = undefined;
       if (pending) return;
-      restore();
+      restoreRows();
       const row = confirmed?.announce;
-      if (row?.parentElement === sessions) {
+      const group = row?.parentElement;
+      if (row && (group === sections.sessions || group === sections.hold)) {
         if (row.contains(document.activeElement)) row.scrollIntoView({ block: 'nearest' });
-        const rank = Array.from(sessions.children).indexOf(row) + 1;
+        const rank = Array.from(group.children).indexOf(row) + 1;
         const name = row.querySelector('.name')?.textContent;
-        status.textContent = `${name}, position ${rank} of ${sessions.childElementCount}.`;
+        const section = group === sections.hold ? divider.textContent : 'Sessions';
+        status.textContent = `${name}, ${section}, position ${rank} of ${group.childElementCount}.`;
       }
     },
   };

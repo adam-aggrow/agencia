@@ -98,7 +98,7 @@ export function makeRenameSession(focusTerminal: () => boolean) {
   });
 
   return function show(id: string | undefined, agent: Agent | undefined, name: string) {
-    const next = agent?.group === 'sessions' ? agent : undefined;
+    const next = agent && agent.group !== 'other' ? agent : undefined;
     if (edit && id !== selected) void save(edit);
     if (id !== selected || edit && (!next || edit.agent.live !== next.live)) close();
     selected = id;

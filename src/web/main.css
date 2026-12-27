@@ -28,17 +28,19 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .row { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; column-gap: 8px; width: 100%; padding: 8px 12px; border-radius: 8px; text-align: left; }
 .row:hover { background: color-mix(in srgb, var(--select) 55%, transparent); }
 .row[aria-current=true] { background: var(--select); }
-#sessions .row { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-.list:has(.moving-row) { overflow-anchor: none; cursor: grabbing; }
+#sessions .row, #hold .row { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.list.dragging { overflow-anchor: none; cursor: grabbing; }
+.list.dragging #sessions:empty, .list.dragging #hold:empty { min-height: var(--moving-row-height); }
 .list .moving-row > .row { position: relative; z-index: 1; cursor: grabbing; background: var(--surface); box-shadow: 0 3px 12px #0003; }
-.move-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .sub { grid-column: 2 / -1; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .age { color: var(--muted); font-size: 12px; line-height: 20px; }
 .ask { color: var(--ask); font-weight: 600; }
 .mark { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; }
-.mark.working { background: var(--accent); animation: breathe 1.8s ease-in-out infinite; }
-.mark.idle { border: 1.5px solid var(--muted); }
+.mark.working { background: var(--accent); }
+.mark.working, .mark.needs.background { animation: breathe 1.8s ease-in-out infinite; }
+.mark.idle, .mark.hold { border: 1.5px solid var(--muted); }
 .mark.needs { background: var(--ask); }
 .mark.done { width: 10px; height: 6px; margin: 5px 0 0 -1px; border: solid var(--accent); border-width: 0 0 2px 2px; border-radius: 0; transform: rotate(-45deg); }
 @keyframes breathe { 50% { opacity: .35; } }
@@ -61,7 +63,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
   .app[data-open=true] .side, .app:not([data-open=true]) .main { display: none; }
   .side h1 { font-size: 22px; padding: 18px 20px 10px; }
   .row { padding: 11px 12px; } .row[aria-current=true] { background: none; } .name { font-size: 16px; }
-  .head { padding: 0 16px 0 4px; min-height: 52px; gap: 4px; } .head p { display: none; }
+  /* Match the phone sidebar toolbar's 8px right inset to leave room for the session name. */
+  .head { padding: 0 8px 0 4px; min-height: 52px; gap: 4px; } .head p { display: none; }
   .back { display: grid; place-items: center; width: 44px; height: 44px; flex: none; }
   .term { padding: 12px 14px; font-size: 12px; }
   .keys { display: flex; background: var(--bg); border-top: 1px solid var(--hairline); padding: 4px 6px; }
@@ -137,12 +140,13 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .list .split { display: flex; align-items: center; gap: 10px; margin: 12px 12px 6px; font-size: 12px; color: var(--muted); }
 .split::after { content: ""; flex: 1; height: 1px; background: var(--hairline); }
 .row.off .name { color: var(--muted); font-weight: 400; }
-.row.off .mark { visibility: hidden; }
+.row.off .mark:not(.hold) { visibility: hidden; }
 .act { margin-left: auto; flex: none; min-height: 30px; padding: 0 12px; border: 1px solid var(--hairline); border-radius: 8px; font-size: 13px; }
 .acts { margin-left: auto; flex: none; display: flex; gap: 8px; }
 .acts .act { margin: 0; }
 .act.read { display: flex; align-items: center; gap: 6px; }
-.act:hover { background: var(--select); }
+.act.hold svg { display: none; }
+.act:hover, .act.hold[aria-pressed=true] { background: var(--select); }
 .act:disabled { color: var(--muted); cursor: default; }
 .head p { overflow: hidden; text-overflow: ellipsis; }
 .choices { display: flex; gap: 8px; margin-top: 16px; }
@@ -160,8 +164,11 @@ dialog .choices { justify-content: flex-end; }
 .note .action-error:empty { margin: 0; }
 @media (max-width: 719px) {
   .act { min-height: 40px; margin-right: 0; }
-  .act.read { width: 44px; justify-content: center; padding: 0; }
-  .act.read span { display: none; }
+  .acts { gap: 4px; } /* Match the phone header gap to leave more room for the name. */
+  /* Match the 44px-wide touch target of the back and Mark as read buttons. */
+  .act.read, .act.hold { display: flex; width: 44px; align-items: center; justify-content: center; padding: 0; }
+  .act.read span, .act.hold span { display: none; }
+  .act.hold svg { display: block; }
   .choices .act, .choices .go { min-height: 46px; width: auto; flex: 1; }
   .header-error:not(:empty) { padding-inline: 14px; }
 }
@@ -175,6 +182,7 @@ dialog .choices { justify-content: flex-end; }
 .title input { min-width: 0; width: 260px; max-width: 100%; height: 30px; margin-left: -8px; padding: 0 7px; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; }
 @media (max-width: 719px) {
   .title { flex: 1; }
-  .rename { min-height: 44px; margin-left: 0; }
+  /* Keep the rename button's full touch height and give its horizontal padding to the name. */
+  .rename { min-height: 44px; margin-left: 0; padding: 0; }
   .title input { width: 100%; height: 40px; margin-left: 0; font-size: 16px; }
 }

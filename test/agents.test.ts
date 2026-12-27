@@ -95,6 +95,7 @@ test('Claude status, timestamp and name also work outside tmux', async t => {
     assert.equal(agent.name, 'Agent task');
     assert.equal(agent.status, expected);
     assert.equal(agent.statusSince, 1234);
+    assert.equal(agent.background, status === 'shell');
   }
 });
 
@@ -229,32 +230,32 @@ test('Claude finishes, asks, switches from shell to idle at the same age, and gi
   const show = async (status: string, updated: number, sessionId = 'chat') => {
     await f.claude(42, JSON.stringify({ sessionId, status, statusUpdatedAt: updated }));
     const [{ agent }] = await f.scan();
-    return [agent.status, agent.statusSince, agent.midTask];
+    return [agent.status, agent.statusSince, agent.midTask, agent.background];
   };
   const reply = (text: string, stop_reason = 'end_turn') => JSON.stringify({
     type: 'assistant', timestamp: new Date(since).toISOString(),
     message: { stop_reason, content: [{ type: 'text', text }] },
   }) + '\n';
-  assert.deepEqual(await show('idle', 10_000), ['idle', 10_000, false]);
+  assert.deepEqual(await show('idle', 10_000), ['idle', 10_000, false, false]);
   await writeFile(transcript, reply('Finished.'));
-  assert.deepEqual(await show('idle', 10_000), ['done', since, false]);
-  assert.deepEqual(await show('shell', 11_000), ['working', since, true]);
-  assert.deepEqual(await show('waiting', 12_000), ['needs', 12_000, true]);
+  assert.deepEqual(await show('idle', 10_000), ['done', since, false, false]);
+  assert.deepEqual(await show('shell', 11_000), ['working', since, true, true]);
+  assert.deepEqual(await show('waiting', 12_000), ['needs', 12_000, true, false]);
 
   await appendFile(transcript, reply('Shall I continue?'));
-  assert.deepEqual(await show('busy', 13_000), ['working', 13_000, true]);
-  assert.deepEqual(await show('shell', 14_000), ['needs', since, true]);
-  assert.deepEqual(await show('idle', 15_000), ['needs', since, false]);
-  assert.deepEqual(await show('waiting', 16_000), ['needs', 16_000, true]);
-  assert.deepEqual(await show('idle', 17_000, 'cleared'), ['idle', 17_000, false]);
+  assert.deepEqual(await show('busy', 13_000), ['working', 13_000, true, false]);
+  assert.deepEqual(await show('shell', 14_000), ['needs', since, true, true]);
+  assert.deepEqual(await show('idle', 15_000), ['needs', since, false, false]);
+  assert.deepEqual(await show('waiting', 16_000), ['needs', 16_000, true, false]);
+  assert.deepEqual(await show('idle', 17_000, 'cleared'), ['idle', 17_000, false, false]);
   await appendFile(transcript, reply('Stopped', 'tool_use'));
-  assert.deepEqual(await show('idle', 18_000), ['idle', 18_000, false]);
-  assert.deepEqual(await show('unknown', 19_000), ['running', undefined, undefined]);
+  assert.deepEqual(await show('idle', 18_000), ['idle', 18_000, false, false]);
+  assert.deepEqual(await show('unknown', 19_000), ['running', undefined, undefined, false]);
 
   await appendFile(transcript, reply('Shall I continue?\nNot waiting on you.'));
-  assert.deepEqual(await show('idle', 20_000), ['done', since, false]);
-  assert.deepEqual(await show('shell', 21_000), ['working', since, true]);
-  assert.deepEqual(await show('waiting', 22_000), ['needs', 22_000, true]);
+  assert.deepEqual(await show('idle', 20_000), ['done', since, false, false]);
+  assert.deepEqual(await show('shell', 21_000), ['working', since, true, true]);
+  assert.deepEqual(await show('waiting', 22_000), ['needs', 22_000, true, false]);
 });
 
 test('Codex and OpenCode finish through the conversation finder while pane work keeps priority', async t => {

@@ -14,7 +14,9 @@ const app = element('app');
 const main = element('main');
 const add = element<HTMLButtonElement>('add');
 const list = element('list');
-const groups = { sessions: element('sessions'), other: element('other') };
+const sections = { sessions: element('sessions'), hold: element('hold') };
+const groups = { ...sections, other: element('other') };
+const holdSplit = element('hold-split');
 const split = element('split');
 const where = element('where');
 const frame = element('term');
@@ -30,7 +32,9 @@ const rowTemplate = element<HTMLTemplateElement>('row');
 const phone = matchMedia('(max-width: 719px)');
 const sidebar = makeSidebar(phone);
 const rows = new Map<string, HTMLLIElement>();
-const statusLabels = { needs: 'Needs you', working: 'Working', done: 'Done', idle: 'Idle', running: 'Running', unloaded: 'Unloaded' };
+const statusLabels = {
+  needs: 'Needs you', working: 'Working', done: 'Done', idle: 'Idle', running: 'Running', unloaded: 'Unloaded', hold: 'On hold',
+};
 let agents: Agent[] = [];
 let loaded = false;
 let selected: string | undefined;
@@ -77,7 +81,7 @@ const savedSessions = makeSavedSessions(
     (rename.hidden || rename.disabled ? element('title') : rename).focus();
   },
 );
-const arrangement = makeSessionArrangement(list, groups.sessions, element('move-status'), orderRows,
+const arrangement = makeSessionArrangement(list, sections, holdSplit, element('move-status'), orderRows,
   connectList, message => {
     text(element('move-error'), selected ? message : '');
     text(element('list-error'), selected ? '' : message);
@@ -131,15 +135,15 @@ function select(id: string | undefined) {
 
   savedSessions.show(id, current, Boolean(id && readyAgent?.from === id));
   note.hidden = creating || !loaded || Boolean(current?.live) || (!id && agents.length > 0);
-  outsideTip.hidden = !current || current.live || current.status === 'unloaded';
+  outsideTip.hidden = current?.group !== 'other';
   if (!note.hidden) {
-    if (current?.status === 'unloaded') {
+    if (current?.unloaded) {
       text(noteTitle, 'This session is unloaded');
       text(noteDetail, current.hasConversation ? 'Reload it to pick up the conversation where it stopped.'
         : 'It had no conversation yet, so reloading starts a new one.');
-    } else if (current) {
+    } else if (current?.group === 'other') {
       text(noteTitle, 'No live view for this one');
-      const state = { needs: 'waiting for you', working: 'working', done: 'done', idle: 'idle', running: 'running' }[current.status];
+      const state = current.status === 'needs' ? 'waiting for you' : statusLabels[current.status].toLowerCase();
       text(noteDetail, `It’s running in a terminal tab outside tmux, so Agencia can see that it’s ${state} but can’t show its screen.`);
     } else if (id) {
       text(noteTitle, 'This agent has ended.');
@@ -182,11 +186,15 @@ function openStartedAgent() {
 }
 
 function orderRows() {
-  const positions = { sessions: groups.sessions.firstElementChild, other: groups.other.firstElementChild };
+  const previous: Partial<Record<Agent['group'], HTMLElement>> = {};
   for (const { id, group } of agents) {
     const row = rows.get(id)!;
-    if (row !== positions[group]) placeRow(groups[group], row, positions[group]);
-    positions[group] = row.nextElementSibling;
+    const parent = groups[group];
+    if (group === 'hold') holdSplit.hidden = parent.hidden = false;
+    const last = previous[group];
+    const before = last ? last.nextElementSibling : parent.firstElementChild;
+    if (row !== before) placeRow(parent, row, before);
+    previous[group] = row;
   }
 }
 
@@ -216,8 +224,11 @@ function updateList(snapshot: AgentList, fresh: boolean) {
       });
       rows.set(agent.id, row);
     }
-    if (row.parentElement !== groups[agent.group]) placeRow(groups[agent.group], row, null);
-    if (agent.group === 'sessions' && row.dataset.session !== agent.id) {
+    // Leave moves between our sections to orderRows, which also respects a drag in progress.
+    if (!row.parentElement || (row.parentElement === groups.other) !== (agent.group === 'other')) {
+      placeRow(groups[agent.group], row, null);
+    }
+    if (agent.group !== 'other' && row.dataset.session !== agent.id) {
       row.dataset.session = agent.id;
       row.firstElementChild!.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
     } else if (agent.group === 'other' && row.dataset.session) {
@@ -226,12 +237,18 @@ function updateList(snapshot: AgentList, fresh: boolean) {
     }
 
     const mark = row.querySelector('.mark')!;
-    const status = row.querySelector('.status')!;
-    const markClass = `mark ${agent.status === 'running' ? 'idle' : agent.status}`;
+    const status = row.querySelector<HTMLElement>('.status')!;
+    const backgroundLabel = status.querySelector<HTMLElement>('.background-label')!;
+    const needsWithBackground = agent.status === 'needs' && agent.background;
+    const markClass = `mark ${agent.status === 'running' ? 'idle' : agent.status}${needsWithBackground ? ' background' : ''}`;
     if (mark.className !== markClass) mark.className = markClass;
     status.classList.toggle('ask', agent.status === 'needs');
-    row.firstElementChild!.classList.toggle('off', agent.status === 'unloaded');
-    text(status, statusLabels[agent.status]);
+    row.firstElementChild!.classList.toggle('off', agent.unloaded);
+    const label = agent.status === 'hold' && agent.unloaded ? 'On hold, unloaded' : statusLabels[agent.status];
+    text(status.querySelector('.status-label')!, label);
+    backgroundLabel.hidden = !needsWithBackground;
+    if (needsWithBackground) status.title = label + backgroundLabel.textContent;
+    else if (status.title) status.removeAttribute('title');
     text(row.querySelector('.name')!, agent.name);
     text(row.querySelector('.location')!, ` · ${agent.tool} · ${agent.detail}`);
   }

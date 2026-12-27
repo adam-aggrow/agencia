@@ -1,5 +1,5 @@
 export type RunningStatus = 'needs' | 'done' | 'working' | 'idle' | 'running';
-export type AgentStatus = RunningStatus | 'unloaded';
+export type AgentStatus = RunningStatus | 'unloaded' | 'hold';
 
 export const tools = {
   claude: 'Claude Code',
@@ -10,6 +10,7 @@ export const tools = {
 } as const;
 
 export type Tool = keyof typeof tools;
+export type SessionSection = 'sessions' | 'hold';
 
 export interface Agent {
   id: string;
@@ -21,8 +22,10 @@ export interface Agent {
   status: AgentStatus;
   statusSince?: number;
   midTask?: boolean;
+  background: boolean;
+  unloaded: boolean;
   live: boolean;
-  group: 'sessions' | 'other';
+  group: SessionSection | 'other';
   hasConversation?: boolean;
 }
 
@@ -46,6 +49,7 @@ export interface StartedSession {
 }
 
 export interface MoveSession {
+  section: SessionSection;
   previous: string | null;
   next: string | null;
 }

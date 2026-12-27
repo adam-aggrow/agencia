@@ -1,14 +1,16 @@
 import type { Agent, StartedSession } from '../shared/messages.ts';
 
-type Action = 'unload' | 'reload' | 'remove' | 'read';
+type Action = 'unload' | 'reload' | 'remove' | 'read' | 'hold';
 
 export function makeSavedSessions(
   changed: () => void,
   reloaded: (from: string, id: string) => void,
   afterRemove: (id: string) => () => void,
-  afterRead: () => void,
+  focusSession: () => void,
 ) {
   const read = document.querySelector<HTMLButtonElement>('#read')!;
+  const hold = document.querySelector<HTMLButtonElement>('#hold-session')!;
+  const holdText = hold.querySelector('span')!;
   const unload = document.querySelector<HTMLButtonElement>('#unload')!;
   const reload = document.querySelector<HTMLButtonElement>('#reload')!;
   const remove = document.querySelector<HTMLButtonElement>('#remove')!;
@@ -27,15 +29,23 @@ export function makeSavedSessions(
     if (!id || pending.has(id)) return;
     const operation: { action: Action; done?: boolean } = { action };
     const removed = action === 'remove' ? afterRemove(id) : undefined;
-    const alert = action === 'read' || action === 'unload' ? headerError : savedError;
+    const headerAction = action === 'read' || action === 'hold';
+    const alert = headerAction || action === 'unload' ? headerError : savedError;
+    const onHold = current.agent?.status === 'hold';
     alert.textContent = '';
     pending.set(id, operation);
     changed();
 
-    if (action === 'read') afterRead();
-    const fallback = action === 'read' ? 'Could not mark the session as read.' : `Could not ${action} the session.`;
+    if (headerAction) focusSession();
+    const fallback = action === 'read' ? 'Could not mark the session as read.'
+      : action === 'hold' && onHold ? 'Could not take the session off hold.' : `Could not ${action} the session.`;
+    const options: RequestInit = { method: 'POST' };
+    if (action === 'hold') {
+      options.headers = { 'Content-Type': 'application/json' };
+      options.body = JSON.stringify({ hold: !onHold });
+    }
     try {
-      const response = await fetch(`/sessions/${id}/${action}`, { method: 'POST' });
+      const response = await fetch(`/sessions/${id}/${action}`, options);
       if (!response.ok) throw new Error(await response.text() || fallback);
       if (action === 'reload') {
         const session: StartedSession = await response.json();
@@ -47,12 +57,13 @@ export function makeSavedSessions(
     } catch (error) {
       if (current === view) alert.textContent = error instanceof Error ? error.message : fallback;
     } finally {
-      if (!operation.done || view.agent?.id === id && view.agent.status === 'unloaded') pending.delete(id);
+      if (!operation.done || view.agent?.id === id && view.agent.unloaded) pending.delete(id);
       changed();
     }
   }
 
   read.addEventListener('click', () => void act('read'));
+  hold.addEventListener('click', () => void act('hold'));
   unload.addEventListener('click', () => {
     const agent = view.agent;
     if (!agent?.live || pending.has(agent.id)) return;
@@ -85,10 +96,19 @@ export function makeSavedSessions(
     const action = waitingForReload ? 'reload' : id === undefined ? undefined : pending.get(id)?.action;
     read.hidden = agent?.status !== 'needs' && agent?.status !== 'done';
     read.disabled = Boolean(action);
+    hold.hidden = !agent || agent.group === 'other';
+    hold.disabled = Boolean(action);
+    const onHold = agent?.status === 'hold';
+    const label = onHold ? 'Take off hold' : 'Hold';
+    if (holdText.textContent !== label) {
+      holdText.textContent = hold.title = label;
+      hold.setAttribute('aria-label', label);
+      hold.setAttribute('aria-pressed', String(onHold));
+    }
     unload.hidden = !agent?.live;
     unload.disabled = Boolean(action);
     unload.textContent = action === 'unload' ? 'Unloading…' : 'Unload';
-    choices.hidden = agent?.status !== 'unloaded';
+    choices.hidden = !agent?.unloaded;
     reload.disabled = remove.disabled = Boolean(action);
     reload.textContent = action === 'reload' ? 'Reloading…' : 'Reload';
   }

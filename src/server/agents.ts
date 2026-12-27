@@ -68,41 +68,56 @@ export function isViewingSession(name: string) {
   return /^agencia-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(name);
 }
 
-function sessionPart(agent: Agent) {
-  // Sort from top to bottom: Needs you, other running sessions, unloaded sessions.
-  return agent.status === 'needs' ? 0 : agent.status === 'unloaded' ? 2 : 1;
+function sessionPart(agent: Agent, group = agent.group) {
+  // Sort active sessions from top to bottom: Needs you, other running sessions, unloaded sessions.
+  return group === 'hold' ? 0 : agent.status === 'needs' ? 0 : agent.unloaded ? 2 : 1;
 }
 
-function byPlace(a: Agent, b: Agent, places: ReadonlyMap<string, number>) {
-  const first = places.get(a.id);
-  const second = places.get(b.id);
+type Placements = ReadonlyMap<string, { place?: number; hold?: true }>;
+
+function byPlace(a: Agent, b: Agent, placements: Placements) {
+  const first = placements.get(a.id)?.place;
+  const second = placements.get(b.id)?.place;
   if (first === undefined || second === undefined) return Number(second !== undefined) - Number(first !== undefined);
   return first - second;
 }
 
-export function movedOrder(agents: Agent[], moved: Agent, move: MoveSession, places: ReadonlyMap<string, number>) {
-  const order = agents.filter(agent => agent.group === 'sessions' && agent.id !== moved.id)
-    .sort((a, b) => byPlace(a, b, places));
-  const next = order.find(agent => agent.id === move.next);
-  const previous = order.find(agent => agent.id === move.previous);
-  const anchor = [next, previous].find(agent => agent && sessionPart(agent) === sessionPart(moved)) ?? next ?? previous;
-  if (!anchor) return;
-  order.splice(order.indexOf(anchor) + Number(anchor === previous && anchor !== next), 0, moved);
+export function movedOrder(agents: Agent[], moved: Agent, move: MoveSession, placements: Placements) {
+  const order = agents.filter(agent => agent.group !== 'other' && agent.id !== moved.id)
+    .sort((a, b) => byPlace(a, b, placements));
+  const destination = order.filter(agent => agent.group === move.section);
+  const next = destination.find(agent => agent.id === move.next);
+  const previous = destination.find(agent => agent.id === move.previous);
+  const part = sessionPart(moved, move.section);
+  const anchor = [next, previous].find(agent => agent && sessionPart(agent) === part) ?? next ?? previous;
+  if (anchor) {
+    order.splice(order.indexOf(anchor) + Number(anchor === previous && anchor !== next), 0, moved);
+  } else if (move.previous === null && move.next === null) {
+    // An empty destination has no neighbour. Another drop there may have been saved first.
+    order.push(moved);
+  } else {
+    return;
+  }
   return new Map(order.map(({ id }, place) => [id, place]));
 }
 
-export function agentList(running: AgentRecord[], unloaded: Agent[], places: ReadonlyMap<string, number> = new Map()): AgentList {
-  const records: AgentRecord[] = [...running, ...unloaded.map(agent => ({ agent }))];
+export function agentList(running: AgentRecord[], unloaded: Agent[], placements: Placements = new Map()): AgentList {
+  const records = [...running, ...unloaded.map((agent): AgentRecord => ({ agent }))].map(record => {
+    const { agent } = record;
+    return agent.group === 'sessions' && placements.get(agent.id)?.hold
+      ? { ...record, agent: { ...agent, group: 'hold', status: 'hold' } as const }
+      : record;
+  });
   function group(name: Agent['group']) {
     return records.filter(({ agent }) => agent.group === name).sort((a, b) => {
       const priority = sessionPart(a.agent) - sessionPart(b.agent);
-      const place = name === 'sessions' ? byPlace(a.agent, b.agent, places) : 0;
+      const place = name !== 'other' ? byPlace(a.agent, b.agent, placements) : 0;
       return priority || place || (a.started && b.started ? oldestFirst(a.started, b.started) : 0);
     }).map(({ agent }) => agent);
   }
   return {
-    agents: [...group('sessions'), ...group('other')],
-    needsCount: running.filter(({ agent }) => agent.status === 'needs').length,
+    agents: [...group('sessions'), ...group('hold'), ...group('other')],
+    needsCount: records.filter(({ agent }) => agent.status === 'needs').length,
   };
 }
 
@@ -131,7 +146,7 @@ interface StatusDetails {
   conversationTitle?: string;
 }
 
-async function claudeDetails(file: string): Promise<StatusDetails & { shell?: boolean; claudeId: string | null }> {
+async function claudeDetails(file: string): Promise<StatusDetails & { background?: boolean; claudeId: string | null }> {
   try {
     const record = JSON.parse(await readFile(file, 'utf8'));
     const status = claudeStatuses.get(record?.status) ?? 'running';
@@ -140,7 +155,7 @@ async function claudeDetails(file: string): Promise<StatusDetails & { shell?: bo
     return {
       name: typeof record?.name === 'string' ? record.name.trim() : undefined,
       status,
-      shell: record?.status === 'shell',
+      background: record?.status === 'shell',
       claudeId: validConversationId(record?.sessionId) ? record.sessionId : null,
       statusSince: status !== 'running' && Number.isFinite(timestamp) ? timestamp : undefined,
     };
@@ -236,12 +251,12 @@ export function createAgentScanner({
       const { pane, sessionName } = panes.get(process.tty) ?? {};
       const tool = process.name as Tool;
       const id = `${process.pid}-${process.start}`;
-      let shell = false;
+      let background = false;
       let claudeId: string | null | undefined;
       let details: StatusDetails = { status: 'running' };
       if (tool === 'claude') {
         const claude = await claudeDetails(join(home, '.claude', 'sessions', `${process.pid}.json`));
-        ({ claudeId, shell = false } = claude);
+        ({ claudeId, background = false } = claude);
         details = claude;
       } else if (pane && (tool === 'codex' || tool === 'agy')) {
         details = await paneDetails(tool, folder, pane, command);
@@ -261,9 +276,10 @@ export function createAgentScanner({
       const agent: Agent = {
         id, tool: tools[tool], ...displayedSession(sessionName, title, folder),
         status: ownStatus, statusSince: details.statusSince, live: Boolean(pane), group: pane ? 'sessions' : 'other',
+        background, unloaded: false,
         midTask: ownStatus === 'running' ? undefined : ownStatus !== 'idle',
       };
-      if ((tool === 'claude' && (ownStatus === 'idle' || shell)) ||
+      if ((tool === 'claude' && (ownStatus === 'idle' || background)) ||
         (tool === 'codex' && ownStatus === 'idle') || (tool === 'opencode' && ownStatus === 'running')) {
         const conversation = await conversations.locate({ id, tool, folder: cwd,
           title: details.conversationTitle, claudeId: claudeId ?? undefined });
@@ -271,8 +287,8 @@ export function createAgentScanner({
         if (reply) {
           agent.statusSince = reply.time;
           if (reply.asks) agent.status = 'needs';
-          else if (!shell) agent.status = 'done';
-          agent.midTask = shell;
+          else if (!background) agent.status = 'done';
+          agent.midTask = background;
         }
       }
       const session = cwd && sessionName ? { tool, folder: cwd, name: sessionName, title } : undefined;

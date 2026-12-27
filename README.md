@@ -61,6 +61,18 @@ without a live view. For Bash, add this line to `~/.bashrc`:
 New chats you start with `claude`, `codex`, `grok`, `agy` or `opencode` then open in tmux by themselves.
 Sessions started from the page always do.
 
+### Choose the starting folders
+
+A new session starts in a folder you pick. The page lists the folders inside `~/Projects` and
+`~/Workspaces`, or inside your home folder if you have neither. To list others, create
+`~/.config/agencia/config.json`:
+
+```json
+{ "folders": ["~/code", "/srv/projects"] }
+```
+
+Changes show the next time you open the New session screen. You can always type any other path there.
+
 ### Keep it running
 
 `deploy/agencia.service` is a systemd user service. It expects the repo in `~/Projects/agencia` and

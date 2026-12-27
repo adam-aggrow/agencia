@@ -175,3 +175,20 @@ test('a saved mark restores the age of a pane prompt with no timestamp', async t
   assert.equal(restored.agent.statusSince, agent.statusSince);
   assert.equal(restored.agent.midTask, true);
 });
+
+test('a session without a saved record does not stop the others from moving', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'agencia-move-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const file = join(home, '.local/share/agencia/unloaded.json');
+  await mkdir(join(home, '.local/share/agencia'), { recursive: true });
+  const saved = { folder: home, tool: 'claude', title: 'Title', savedAt: 1 };
+  await writeFile(file, JSON.stringify([{ ...saved, id: '21-1', name: 'one' }, { ...saved, id: '22-1', name: 'two' }]));
+  const records = ['21-1', '22-1', '23-1'].map((id): AgentRecord => ({
+    agent: { id, tool: 'Claude Code', name: id, detail: 'Title', live: true, status: 'idle', background: false, unloaded: false, group: 'sessions' },
+  }));
+  const store = createUnloadedSessions(() => undefined, async () => assert.fail('Did not request a start'), { home, proc: home });
+  await store.moveSession('22-1', { section: 'sessions', previous: null, next: '21-1' }, () => records);
+  const { running, unloaded, placements } = await store.list(records);
+  assert.deepEqual(agentList(running, unloaded, placements).agents.map(({ id }) => id), ['22-1', '21-1', '23-1']);
+  await assert.rejects(store.moveSession('23-1', { section: 'sessions', previous: null, next: '22-1' }, () => records), { status: 409 });
+});

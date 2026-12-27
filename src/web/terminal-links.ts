@@ -149,8 +149,9 @@ export function installLinks(terminal: Pick<Terminal, 'buffer' | 'cols' | 'rows'
     const { left, right, top, bottom } = screen.getBoundingClientRect();
     if (clientX < left || clientX >= right || clientY < top || clientY >= bottom) return false;
     // A tap can arrive without a prior hover. xterm ignores held-button moves for mouse reporting.
-    element.dispatchEvent(new MouseEvent('mousemove', { clientX, clientY, buttons: 1 }));
-    return element.classList.contains('xterm-cursor-pointer');
+    // xterm listens for links, and marks them, on its screen rather than its main element.
+    screen.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX, clientY, buttons: 1 }));
+    return screen.classList.contains('xterm-cursor-pointer');
   }
 
   return { hide, preparePress };

@@ -33,15 +33,33 @@ function fixture(t: TestContext, cols = 96) {
   const opened: string[][] = [];
   const input: string[] = [];
   const tooltip = { hidden: true, textContent: '', style: {}, offsetWidth: 20, offsetHeight: 10, setAttribute() {} };
-  const screen = { getBoundingClientRect: () => ({ left: 0, right: cols, top: 0, bottom: 80, height: 80 }) };
   const document = Object.assign(new EventTarget(), {
     defaultView: { innerWidth: 120, innerHeight: 90, open: (...args: string[]) => opened.push(args) },
     createElement: () => tooltip, body: { append() {} },
   });
   const classes = new Set<string>();
+  const capture = new EventTarget();
+  const bubble = new EventTarget();
   const element = Object.assign(new EventTarget(), {
     ownerDocument: document, querySelector: () => screen,
-    contains: (node: unknown) => node === element, classList: { contains: classes.has.bind(classes) },
+    contains: (node: unknown) => node === element || node === screen, classList: { contains: () => false },
+    addEventListener(type: string, listener: EventListener, options?: { capture?: boolean }) {
+      (options?.capture ? capture : bubble).addEventListener(type, listener);
+    },
+  });
+  const inner = new EventTarget();
+  // xterm keeps links on the screen inside its element. Node has no DOM tree, so pass events through both.
+  const screen = Object.assign(new EventTarget(), {
+    getBoundingClientRect: () => ({ left: 0, right: cols, top: 0, bottom: 80, height: 80 }),
+    classList: { contains: classes.has.bind(classes) },
+    addEventListener: inner.addEventListener.bind(inner),
+    dispatchEvent(event: Event) {
+      let stopped = false;
+      Object.defineProperty(event, 'target', { value: screen, configurable: true });
+      event.stopImmediatePropagation = () => { stopped = true; };
+      for (const stage of event.bubbles ? [capture, inner, bubble] : [capture, inner]) if (!stopped) stage.dispatchEvent(event);
+      return !event.defaultPrevented;
+    },
   });
   const service = {
     shouldForceSelection: (_event: MouseEvent) => false, hasSelection: false, selectionText: '',
@@ -65,7 +83,7 @@ function fixture(t: TestContext, cols = 96) {
   let dragging = false;
   let agentPress = false;
   // Relay the DOM events in the same order as xterm's Linkifier and its selection and mouse listeners.
-  element.addEventListener('mousemove', raw => {
+  screen.addEventListener('mousemove', raw => {
     const event = raw as MouseEvent;
     const x = Math.floor(event.clientX) + 1;
     const y = Math.floor(event.clientY / 10) + 1;
@@ -81,8 +99,8 @@ function fixture(t: TestContext, cols = 96) {
     service.hasSelection = true;
     service.selectionText = 'label';
   }
+  screen.addEventListener('mousedown', () => { pressed = current; });
   element.addEventListener('mousedown', raw => {
-    pressed = current;
     const event = raw as MouseEvent;
     if (terminal.modes.mouseTrackingMode !== 'none' && !service.shouldForceSelection(event)) {
       input.push('press');
@@ -93,8 +111,10 @@ function fixture(t: TestContext, cols = 96) {
     }
   });
   document.addEventListener('mousemove', () => { if (dragging) highlight(); });
-  element.addEventListener('mouseup', event => {
+  screen.addEventListener('mouseup', event => {
     if (current && current === pressed) current.activate(event as MouseEvent, current.text);
+  });
+  element.addEventListener('mouseup', () => {
     if (agentPress) input.push('release');
     agentPress = dragging = false;
   });
@@ -102,13 +122,13 @@ function fixture(t: TestContext, cols = 96) {
   function click(x: number, y: number, { detail = 1, move = x, pointerType = 'mouse' } = {}) {
     const target = { clientX: x, clientY: y, detail };
     const pointer = Object.assign(new Event('pointerdown'), { pointerType });
-    Object.defineProperty(pointer, 'target', { value: element });
+    Object.defineProperty(pointer, 'target', { value: screen });
     document.dispatchEvent(pointer);
-    element.dispatchEvent(new MouseEvent('mousedown', { ...target, buttons: 1 }));
+    screen.dispatchEvent(new MouseEvent('mousedown', { ...target, bubbles: true, buttons: 1 }));
     if (move !== x) document.dispatchEvent(new MouseEvent('mousemove', { ...target, clientX: move, buttons: 1 }));
-    const release = new MouseEvent('mouseup', { ...target, clientX: move });
+    const release = new MouseEvent('mouseup', { ...target, bubbles: true, clientX: move });
     document.dispatchEvent(release);
-    element.dispatchEvent(release);
+    screen.dispatchEvent(release);
   }
 
   return { terminal, tooltip, opened, input, linksOn, click,

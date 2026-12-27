@@ -58,11 +58,12 @@ export function installSelection(terminal: SelectionTerminal, mac: boolean, prep
     textarea.select();
   }
 
-  function dispatchPress(event: MouseEvent, select: boolean) {
+  function dispatchPress(event: MouseEvent, select: boolean, target: EventTarget) {
     const dispatch = { event, select, consulted: false };
     dispatching = dispatch;
     try {
-      element.dispatchEvent(event);
+      // Keep the original target: xterm tracks links on the screen inside its main element.
+      target.dispatchEvent(event);
     } finally {
       dispatching = undefined;
     }
@@ -104,7 +105,7 @@ export function installSelection(terminal: SelectionTerminal, mac: boolean, prep
     const { clientX, clientY, detail, buttons, altKey, ctrlKey, metaKey, shiftKey } = event;
     const consulted = dispatchPress(new MouseEvent('mousedown', {
       bubbles: true, cancelable: true, clientX, clientY, detail, buttons, altKey, ctrlKey, metaKey, shiftKey: tracking && shiftKey,
-    }), true);
+    }), true, event.target!);
     if (tracking && !consulted) {
       press.forward = canForce = false;
       terminal.options.altClickMovesCursor = altClickMovesCursor;
@@ -128,8 +129,8 @@ export function installSelection(terminal: SelectionTerminal, mac: boolean, prep
       timer: setTimeout(finishClick, doubleClickInterval),
       run: () => {
         if (!forward || terminal.modes.mouseTrackingMode === 'none') return;
-        dispatchPress(new MouseEvent('mousedown', down), false);
-        element.dispatchEvent(new MouseEvent('mouseup', event));
+        dispatchPress(new MouseEvent('mousedown', down), false, down.target!);
+        down.target!.dispatchEvent(new MouseEvent('mouseup', event));
       },
     };
   }, { capture: true });

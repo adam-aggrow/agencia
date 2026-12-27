@@ -1,6 +1,7 @@
 {
   "name": "agencia",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "scripts": {
     "build": "esbuild src/web/sidebar-start.ts src/web/main.ts src/web/main.css --bundle --outdir=dist --loader:.woff=file --loader:.woff2=file",

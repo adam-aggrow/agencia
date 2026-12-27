@@ -159,3 +159,7 @@ npm test
 
 Tests use fake agents and their own tmux server, never yours. `AGENTS.md` has the project's working
 rules, and `specs/` has the reasoning behind each feature.
+
+## Licence
+
+[Apache 2.0](LICENSE)

@@ -42,3 +42,6 @@ A change is done when the typecheck and tests pass.
   agent files or let a test install, update or relink a launcher in his home folder.
 - Read only `<pid>.json` in `~/.claude/sessions`. Never open the `.key` files beside them.
 - Anything that can reach the page can run commands as Adam (D7). Never widen where it listens.
+- This repo is public. In specs, code, tests and commit messages, give the need behind a change in plain
+  words and never quote Adam. His words stay in the brief. Leave out the names of his clients, sessions
+  and other private work.

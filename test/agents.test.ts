@@ -250,6 +250,11 @@ test('Claude finishes, asks, switches from shell to idle at the same age, and gi
   await appendFile(transcript, reply('Stopped', 'tool_use'));
   assert.deepEqual(await show('idle', 18_000), ['idle', 18_000, false]);
   assert.deepEqual(await show('unknown', 19_000), ['running', undefined, undefined]);
+
+  await appendFile(transcript, reply('Shall I continue?\nNot waiting on you.'));
+  assert.deepEqual(await show('idle', 20_000), ['done', since, false]);
+  assert.deepEqual(await show('shell', 21_000), ['working', since, true]);
+  assert.deepEqual(await show('waiting', 22_000), ['needs', 22_000, true]);
 });
 
 test('Codex and OpenCode finish through the conversation finder while pane work keeps priority', async t => {

@@ -37,6 +37,21 @@ test('the last paragraph and the paragraph above a trailing list or fence can as
   ] as const) assert.equal(asksQuestion(text), expected, text);
 });
 
+test('the last nonblank waiting line decides whether the reply asks', () => {
+  for (const [text, expected] of [
+    ['Waiting on you: pick a folder', true],
+    ['Which folder?\nNot waiting on you.', false],
+    ['Done.\r\n  > - **WAITING ON YOU**: pick a folder\r\n  \r\n', true],
+    ['Which folder?\n> 1. _not Waiting on YOU_: I picked one.', false],
+    ['Waiting on you: pick a folder\nI picked one.', false],
+    ['Not waiting on you.\nWhich folder?', true],
+    ['I wrote “Waiting on you” in the instructions.', false],
+    ['Waiting on your command to finish.', false],
+    ['Which folder?', true],
+    ['I picked a folder.', false],
+  ] as const) assert.equal(asksQuestion(text), expected, text);
+});
+
 test('Claude reads a multipart main reply and falls back for interrupted, cleared or failed turns', async t => {
   const path = join(await directory(t), 'claude.jsonl');
   const replies = createReplyReader();

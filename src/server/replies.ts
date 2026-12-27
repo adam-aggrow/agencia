@@ -11,6 +11,11 @@ interface Reply {
 }
 
 export function asksQuestion(text: string) {
+  const trimmed = text.trimEnd();
+  const lastLine = trimmed.slice(trimmed.lastIndexOf('\n') + 1).trimStart();
+  const waiting = /^(?:[>*_~`]\s*|(?:[-+]|\d+[.)])\s+)*(not )?waiting on you(?![\p{L}\p{N}])/iu.exec(lastLine);
+  if (waiting) return !waiting[1];
+
   const paragraphs: string[] = [];
   let block = '';
   type Block = 'prose' | 'list' | 'code';

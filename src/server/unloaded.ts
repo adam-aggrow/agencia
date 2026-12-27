@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { canMarkRead, tools, type Agent, type MoveSession, type StartedSession } from '../shared/messages.ts';
+import { canMarkRead, pasteInterval, tools, type Agent, type MoveSession, type StartedSession } from '../shared/messages.ts';
 import { agentList, displayedSession, movedOrder, paneDetails, readProcess, runTmux, type AgentRecord } from './agents.ts';
 import { createConversationFinder } from './conversations.ts';
 import {
@@ -35,8 +35,6 @@ const stopTimeout = 10_000;
 const pollInterval = 200;
 // Allow time for Codex to handle each Ctrl-C before trying the next one.
 const interruptInterval = 1_000;
-// Codex takes text that arrives together with Enter as a paste. Send Enter separately.
-const pasteInterval = 500;
 // A quit message can scroll above the last screen, especially on a phone.
 const exitHistory = '-12';
 
@@ -333,6 +331,7 @@ export function createUnloadedSessions(
               /^\s*\d+ background terminals? running/m.test(await command('capture-pane', '-p', ...target))) {
               await command('send-keys', ...target, 'C-u');
               await command('send-keys', ...target, '-l', '/stop');
+              // Codex takes text that arrives together with Enter as a paste. Send Enter separately.
               await setTimeout(pasteInterval);
               await command('send-keys', ...target, 'Enter');
               closedCommands = true;

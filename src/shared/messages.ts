@@ -53,6 +53,17 @@ export interface StartedSession {
   id: string;
 }
 
+export const imageExtensions = {
+  'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp',
+} as const;
+
+export interface SavedImage {
+  paste: string;
+}
+
+// Give the agent half a second to handle one paste before sending more input.
+export const pasteInterval = 500;
+
 export interface MoveSession {
   section: SessionSection;
   previous: string | null;

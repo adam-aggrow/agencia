@@ -9,6 +9,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { canMarkRead, type AgentList } from '../shared/messages.ts';
 import { agentList, createAgentScanner, runTmux, type AgentRecord } from './agents.ts';
 import { createConversationFinder } from './conversations.ts';
+import { createImageStore } from './images.ts';
 import { createSessionStarter, listFolders, readHoldRequest, readMoveRequest, readRenameRequest, readStartRequest, SessionError } from './sessions.ts';
 import { connectTerminal, validSize } from './terminal.ts';
 import { createUnloadedSessions } from './unloaded.ts';
@@ -127,6 +128,7 @@ export async function startAgencia({
     }
   }, sessions);
   const saved = createUnloadedSessions(id => agents.get(id), startSession, sessions, conversations);
+  const images = createImageStore(sessions);
 
   function sendList(socket: WebSocket) {
     const viewer = viewers.get(socket);
@@ -197,7 +199,7 @@ export async function startAgencia({
         response.writeHead(200, json).end(JSON.stringify(groups));
         return;
       }
-      const action = /^\/sessions\/(\d+-\d+)\/(unload|reload|remove|rename|read|move|hold)$/.exec(path);
+      const action = /^\/sessions\/(\d+-\d+)\/(unload|reload|remove|rename|read|move|hold|images)$/.exec(path);
       if (request.method === 'POST' && (path === '/sessions' || action)) {
         if (stopped || !sameOrigin(host, request.headers.origin)) {
           response.writeHead(403).end();
@@ -209,7 +211,11 @@ export async function startAgencia({
             response.writeHead(201, json).end(JSON.stringify(started));
           } else {
             const [, id, kind] = action;
-            if (kind === 'unload') {
+            if (kind === 'images') {
+              if (!agents.get(id)?.pane) throw new SessionError('That session has no running terminal.', 404);
+              const image = await images.save(request);
+              response.writeHead(201, json).end(JSON.stringify(image));
+            } else if (kind === 'unload') {
               await saved.unload(id);
               response.writeHead(204).end();
             } else if (kind === 'read') {
@@ -248,7 +254,8 @@ export async function startAgencia({
           const status = error instanceof SessionError ? error.status : 500;
           const kind = action?.[2] ?? 'start';
           const message = error instanceof SessionError ? error.message :
-            kind === 'read' ? 'Could not mark the session as read.' : `Could not ${kind} the session.`;
+            kind === 'images' ? 'Could not save the image.' :
+              kind === 'read' ? 'Could not mark the session as read.' : `Could not ${kind} the session.`;
           if (status === 413) {
             response.setHeader('Connection', 'close');
             request.resume();
@@ -352,6 +359,7 @@ export async function startAgencia({
   }
 
   const localServer = httpServer();
+  await images.clean();
   await refreshAgents().catch(() => undefined);
   await bind(localServer.server, loopback);
   scheduleScan();

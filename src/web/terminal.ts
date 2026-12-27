@@ -1,12 +1,107 @@
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import type { TerminalInput } from '../shared/messages.ts';
+import { imageExtensions, pasteInterval, type SavedImage, type TerminalInput } from '../shared/messages.ts';
 
 // Wait two seconds between retries so a sleeping phone does not flood the server.
 export const retryDelay = 2_000;
 
 export function socketUrl(path: string) {
   return new URL(path, location.href.replace(/^http/, 'ws'));
+}
+
+export function browserPaste(event: KeyboardEvent, mac: boolean) {
+  return !mac && event.ctrlKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === 'v';
+}
+
+function clipboardImages(clipboard: DataTransfer) {
+  const files = Array.from(clipboard.files);
+  if (!files.length) return;
+  const text = clipboard.getData('text/plain').replace(/\r\n?/g, '\n');
+  const names = files.map(file => file.name).sort();
+  const lines = text.replace(/\n+$/, '').split('\n').sort();
+  if (text && (lines.length !== names.length || names.some((name, index) => lines[index] !== name))) return;
+  return files.filter(file => Object.hasOwn(imageExtensions, file.type));
+}
+
+export function installImagePaste(
+  host: HTMLElement,
+  connection: () => { id: string; socket: WebSocket } | undefined,
+  paste: (text: string) => void,
+  show: (message: string) => void,
+) {
+  const interrupted = 'The image wasn’t pasted because the terminal changed or disconnected.';
+  let active: AbortController | undefined;
+  let queue: File[] = [];
+  let lastPaste: { socket: WebSocket; time: number } | undefined;
+
+  function clear() {
+    if (!active) return false;
+    active.abort();
+    active = undefined;
+    queue = [];
+    show(interrupted);
+    return true;
+  }
+
+  async function upload(id: string, socket: WebSocket) {
+    const upload = new AbortController();
+    active = upload;
+    show('Pasting image…');
+    try {
+      for (let file; (file = queue.shift());) {
+        const response = await fetch(`/sessions/${id}/images`, {
+          method: 'POST', headers: { 'Content-Type': file.type }, body: file, signal: upload.signal,
+        });
+        if (!response.ok) {
+          const message = await response.text();
+          if (active === upload) show(message || 'The image wasn’t pasted. Try again.');
+          return;
+        }
+        const image: SavedImage = await response.json();
+        while (active === upload && lastPaste?.socket === socket) {
+          const delay = pasteInterval - (performance.now() - lastPaste.time);
+          if (delay <= 0) break;
+          await new Promise(resolve => setTimeout(resolve, Math.ceil(delay)));
+        }
+        if (active !== upload) return;
+        if (connection()?.socket !== socket) {
+          show(interrupted);
+          return;
+        }
+        paste(image.paste);
+        lastPaste = { socket, time: performance.now() };
+      }
+      show('');
+    } catch {
+      if (active === upload) show(connection()?.socket === socket ? 'The image wasn’t pasted. Try again.' : interrupted);
+    } finally {
+      if (active === upload) {
+        active = undefined;
+        queue = [];
+      }
+    }
+  }
+
+  host.addEventListener('paste', event => {
+    if (!active) show('');
+    const files = event.clipboardData && clipboardImages(event.clipboardData);
+    if (!files) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!files.length) {
+      show('Only PNG, JPEG, GIF and WebP images can be pasted.');
+      return;
+    }
+    const client = connection();
+    if (!client) {
+      show(interrupted);
+      return;
+    }
+    queue.push(...files);
+    if (!active) void upload(client.id, client.socket);
+  }, { capture: true });
+
+  return { disconnected: clear, sessionChanged: () => { if (!clear()) show(''); } };
 }
 
 export function makeTerminal(host: HTMLElement, keys: HTMLElement, ctrl: HTMLElement, banner: HTMLElement, phone: MediaQueryList) {
@@ -33,6 +128,24 @@ export function makeTerminal(host: HTMLElement, keys: HTMLElement, ctrl: HTMLEle
   let retry: number | undefined;
   let ctrlPressed = false;
   let scrolling = false;
+  let disconnected = false;
+  let pasteMessage = '';
+
+  function showMessage() {
+    const message = pasteMessage || (disconnected ? 'Connection lost. Trying again…' : '');
+    if (banner.textContent !== message) banner.textContent = message;
+  }
+
+  const images = installImagePaste(host, () => selected && socket?.readyState === WebSocket.OPEN
+    ? { id: selected, socket } : undefined, text => {
+    setCtrl(false);
+    terminal.paste(text);
+  }, message => {
+    pasteMessage = message;
+    showMessage();
+  });
+  const mac = /Mac/.test(navigator.platform);
+  terminal.attachCustomKeyEventHandler(event => !browserPaste(event, mac));
 
   function setCtrl(pressed: boolean) {
     ctrlPressed = pressed;
@@ -59,13 +172,16 @@ export function makeTerminal(host: HTMLElement, keys: HTMLElement, ctrl: HTMLEle
         firstOutput = false;
         // A new tmux client paints the whole screen. Keep the old one until that paint arrives.
         terminal.write('\x1bc');
-        banner.hidden = true;
+        disconnected = false;
+        showMessage();
       }
       terminal.write(event.data);
     };
     client.onclose = () => {
       if (socket !== client) return;
-      banner.hidden = false;
+      disconnected = true;
+      images.disconnected();
+      showMessage();
       retry = window.setTimeout(connect, retryDelay);
     };
   }
@@ -76,7 +192,8 @@ export function makeTerminal(host: HTMLElement, keys: HTMLElement, ctrl: HTMLEle
     clearTimeout(retry);
     socket?.close();
     socket = undefined;
-    banner.hidden = true;
+    disconnected = false;
+    images.sessionChanged();
     setCtrl(false);
     terminal.write('\x1bc');
     connect();

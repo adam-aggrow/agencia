@@ -9,7 +9,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import type { AgentList } from '../shared/messages.ts';
 import { agentList, createAgentScanner, runTmux, type AgentRecord } from './agents.ts';
 import { createConversationFinder } from './conversations.ts';
-import { createSessionStarter, listFolders, readRenameRequest, readStartRequest, SessionError } from './sessions.ts';
+import { createSessionStarter, listFolders, readMoveRequest, readRenameRequest, readStartRequest, SessionError } from './sessions.ts';
 import { connectTerminal, validSize } from './terminal.ts';
 import { createUnloadedSessions } from './unloaded.ts';
 
@@ -140,7 +140,7 @@ export async function startAgencia({
     });
   }
 
-  function refreshAgents(rescan = true) {
+  function refreshAgents({ rescan = true, alwaysSend = false } = {}) {
     // Queue requests as they arrive, including when a rename finishes during a scan.
     const next = scans.then(async () => {
       if (stopped) return;
@@ -150,11 +150,14 @@ export async function startAgencia({
         agents = new Map(records.map(record => [record.agent.id, record]));
         if (scan) conversations.forgetExcept(new Set(agents.keys()));
       }
-      const { running, unloaded } = await saved.list(records);
+      const { running, unloaded, places } = await saved.list(records);
       if (stopped) return;
-      snapshot = agentList(running, unloaded);
+      snapshot = agentList(running, unloaded, places);
       list = JSON.stringify(snapshot);
-      viewers.forEach((_, socket) => sendList(socket));
+      viewers.forEach((viewer, socket) => {
+        if (alwaysSend) viewer.sent = undefined;
+        sendList(socket);
+      });
       for (const [socket, terminal] of terminals) {
         if (agents.get(terminal.id)?.pane?.pane !== terminal.pane) socket.close();
       }
@@ -194,7 +197,7 @@ export async function startAgencia({
         response.writeHead(200, json).end(JSON.stringify(groups));
         return;
       }
-      const action = /^\/sessions\/(\d+-\d+)\/(unload|reload|remove|rename|read)$/.exec(path);
+      const action = /^\/sessions\/(\d+-\d+)\/(unload|reload|remove|rename|read|move)$/.exec(path);
       if (request.method === 'POST' && (path === '/sessions' || action)) {
         if (stopped || !sameOrigin(host, request.headers.origin)) {
           response.writeHead(403).end();
@@ -215,16 +218,22 @@ export async function startAgencia({
               const record = agents.get(id);
               if (record && (shown.status === 'needs' || shown.status === 'done')) {
                 await saved.markRead(record, shown);
-                await refreshAgents(false);
+                await refreshAgents({ rescan: false });
               }
               response.writeHead(204).end();
             } else if (kind === 'rename') {
               await saved.renameSession(id, await readRenameRequest(request), refreshAgents);
               response.writeHead(204).end();
+            } else if (kind === 'move') {
+              const move = await readMoveRequest(request);
+              await refreshAgents();
+              await saved.moveSession(id, move, () => [...agents.values()]);
+              await refreshAgents({ rescan: false, alwaysSend: true });
+              response.writeHead(204).end();
             } else {
               const started = await saved.actOnSaved(id, kind === 'reload' ? 'reload' : 'remove');
               if (started) {
-                await refreshAgents(false);
+                await refreshAgents({ rescan: false });
                 response.writeHead(201, json).end(JSON.stringify(started));
               } else response.writeHead(204).end();
             }

@@ -45,6 +45,11 @@ export interface StartedSession {
   id: string;
 }
 
+export interface MoveSession {
+  previous: string | null;
+  next: string | null;
+}
+
 export interface TerminalSize {
   cols: number;
   rows: number;

@@ -3,7 +3,7 @@ import { readdir, readFile, readlink, stat } from 'node:fs/promises';
 import { homedir, hostname } from 'node:os';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
-import { tools, type Agent, type AgentList, type RunningStatus, type Tool } from '../shared/messages.ts';
+import { tools, type Agent, type AgentList, type MoveSession, type RunningStatus, type Tool } from '../shared/messages.ts';
 import { createConversationFinder, validConversationId } from './conversations.ts';
 import { createReplyReader } from './replies.ts';
 
@@ -68,16 +68,40 @@ export function isViewingSession(name: string) {
   return /^agencia-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(name);
 }
 
-export function agentList(running: AgentRecord[], unloaded: Agent[]): AgentList {
+function sessionPart(agent: Agent) {
+  // Sort from top to bottom: Needs you, other running sessions, unloaded sessions.
+  return agent.status === 'needs' ? 0 : agent.status === 'unloaded' ? 2 : 1;
+}
+
+function byPlace(a: Agent, b: Agent, places: ReadonlyMap<string, number>) {
+  const first = places.get(a.id);
+  const second = places.get(b.id);
+  if (first === undefined || second === undefined) return Number(second !== undefined) - Number(first !== undefined);
+  return first - second;
+}
+
+export function movedOrder(agents: Agent[], moved: Agent, move: MoveSession, places: ReadonlyMap<string, number>) {
+  const order = agents.filter(agent => agent.group === 'sessions' && agent.id !== moved.id)
+    .sort((a, b) => byPlace(a, b, places));
+  const next = order.find(agent => agent.id === move.next);
+  const previous = order.find(agent => agent.id === move.previous);
+  const anchor = [next, previous].find(agent => agent && sessionPart(agent) === sessionPart(moved)) ?? next ?? previous;
+  if (!anchor) return;
+  order.splice(order.indexOf(anchor) + Number(anchor === previous && anchor !== next), 0, moved);
+  return new Map(order.map(({ id }, place) => [id, place]));
+}
+
+export function agentList(running: AgentRecord[], unloaded: Agent[], places: ReadonlyMap<string, number> = new Map()): AgentList {
+  const records: AgentRecord[] = [...running, ...unloaded.map(agent => ({ agent }))];
   function group(name: Agent['group']) {
-    return running.filter(({ agent }) => agent.group === name).sort((a, b) => {
-      const priority = Number(b.agent.status === 'needs') - Number(a.agent.status === 'needs');
-      // Acknowledging a question restores the process's original place in its group.
-      return priority || (a.started && b.started ? oldestFirst(a.started, b.started) : 0);
+    return records.filter(({ agent }) => agent.group === name).sort((a, b) => {
+      const priority = sessionPart(a.agent) - sessionPart(b.agent);
+      const place = name === 'sessions' ? byPlace(a.agent, b.agent, places) : 0;
+      return priority || place || (a.started && b.started ? oldestFirst(a.started, b.started) : 0);
     }).map(({ agent }) => agent);
   }
   return {
-    agents: [...group('sessions'), ...unloaded, ...group('other')],
+    agents: [...group('sessions'), ...group('other')],
     needsCount: running.filter(({ agent }) => agent.status === 'needs').length,
   };
 }

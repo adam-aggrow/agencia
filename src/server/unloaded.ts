@@ -5,8 +5,8 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { tools, type Agent, type StartedSession } from '../shared/messages.ts';
-import { displayedSession, paneDetails, readProcess, runTmux, type AgentRecord } from './agents.ts';
+import { tools, type Agent, type MoveSession, type StartedSession } from '../shared/messages.ts';
+import { agentList, displayedSession, movedOrder, paneDetails, readProcess, runTmux, type AgentRecord } from './agents.ts';
 import { createConversationFinder } from './conversations.ts';
 import {
   checkTmuxName, duplicateSessionName, renameTmuxSession, SessionError, validConversationId,
@@ -22,6 +22,7 @@ interface SavedSession extends Session {
   conversation?: string;
   boot?: string;
   read?: number;
+  place?: number;
 }
 
 const exec = promisify(execFile);
@@ -40,7 +41,7 @@ const exitHistory = '-12';
 
 function isSavedSession(entry: unknown): entry is SavedSession {
   if (!entry || typeof entry !== 'object') return false;
-  const { id, tool, folder, name, title, savedAt, conversation, boot, read } = entry as Partial<SavedSession>;
+  const { id, tool, folder, name, title, savedAt, conversation, boot, read, place } = entry as Partial<SavedSession>;
   return typeof id === 'string' && /^\d+-\d+$/.test(id) &&
     typeof tool === 'string' && Object.hasOwn(tools, tool) &&
     typeof folder === 'string' && !folder.includes('\0') && isAbsolute(folder) &&
@@ -48,6 +49,7 @@ function isSavedSession(entry: unknown): entry is SavedSession {
     typeof title === 'string' && Number.isFinite(savedAt) &&
     (conversation === undefined || validConversationId(conversation)) &&
     (read === undefined || Number.isFinite(read)) &&
+    (place === undefined || (Number.isSafeInteger(place) && place >= 0)) &&
     (boot === undefined || (typeof boot === 'string' && boot.length > 0));
 }
 
@@ -161,8 +163,8 @@ export function createUnloadedSessions(
   function replaceSaved(id: string, entry?: SavedSession) {
     return changeSaved(entries => {
       const remaining = entries.filter(item => item.id !== id);
-      const read = entries.find(item => item.id === id)?.read;
-      if (entry) remaining.push({ ...entry, read });
+      const before = entries.find(item => item.id === id);
+      if (entry) remaining.push({ ...entry, read: before?.read, place: before?.place });
       return remaining;
     });
   }
@@ -189,7 +191,7 @@ export function createUnloadedSessions(
         const read = currentRead(record.agent, before?.read);
         changed ||= !before || before.name !== session.name || before.folder !== session.folder ||
           before.conversation !== conversation || before.read !== read;
-        next.set(id, { ...session, id, conversation, boot, read, savedAt: before?.savedAt ?? Date.now() });
+        next.set(id, { ...session, id, conversation, boot, read, place: before?.place, savedAt: before?.savedAt ?? Date.now() });
       }
       const ended = await Promise.all(entries.filter(entry =>
         entry.boot === boot && !present.has(entry.id) && !busy.has(entry.id),
@@ -236,7 +238,7 @@ export function createUnloadedSessions(
       const current = findAgent(id);
       if (!current?.session || before?.read === read || (before && before.boot !== boot) ||
         currentRead(current.agent, read) === undefined) return;
-      const entry = { ...current.session, id, boot, read, savedAt: before?.savedAt ?? Date.now(),
+      const entry = { ...current.session, id, boot, read, place: before?.place, savedAt: before?.savedAt ?? Date.now(),
         conversation: before?.conversation ?? await conversations.find(current) };
       return [...entries.filter(entry => entry.id !== id), entry];
     }), true);
@@ -393,12 +395,15 @@ export function createUnloadedSessions(
       await changeSaved(entries => {
         const remaining = entries.filter(entry => entry.id !== id);
         const next = started && findAgent(started.id);
-        if (next?.session && record.read !== undefined) {
+        const saved = entries.find(entry => entry.id === id);
+        if (next && saved && (saved.read !== undefined || saved.place !== undefined)) {
           const before = remaining.find(entry => entry.id === next.agent.id);
-          const read = currentRead(next.agent, record.read);
-          if (before) before.read ??= read;
-          else if (runningBoot) remaining.push({ ...next.session, id: next.agent.id, boot: runningBoot,
-            savedAt: Date.now(), conversation: record.conversation, read });
+          const read = currentRead(next.agent, saved.read);
+          if (before) {
+            before.read ??= read;
+            before.place ??= saved.place;
+          } else if (runningBoot) remaining.push({ ...saved, ...next.session, id: next.agent.id, boot: runningBoot,
+            savedAt: Date.now(), read });
         }
         return remaining;
       });
@@ -407,16 +412,16 @@ export function createUnloadedSessions(
     });
   }
 
-  async function list(records: AgentRecord[]) {
-    const saved = await readSaved() ?? [];
+  async function list(records: AgentRecord[], savedEntries?: SavedSession[]) {
+    const saved = savedEntries ?? await readSaved() ?? [];
     const boot = await bootId;
     const present = new Set(records.map(({ agent }) => agent.id));
     const shown = [...records, ...Array.from(unloading.values()).filter(({ agent }) => !present.has(agent.id))];
-    const savedReads = new Map(saved.filter(entry => entry.read !== undefined).map(entry => [entry.id, entry.read]));
+    const byId = new Map(saved.map(entry => [entry.id, entry]));
     const running = shown.map(record => {
       let { agent } = record;
       const { id } = agent;
-      const read = currentRead(agent, temporaryReads.get(id) ?? savedReads.get(id));
+      const read = currentRead(agent, temporaryReads.get(id) ?? byId.get(id)?.read);
       if (read === undefined) temporaryReads.delete(id);
       if (agent.status === 'needs' && agent.midTask && agent.statusSince === undefined) {
         // A pane can report an open prompt without a time. Restore its age from a saved mark on restart.
@@ -439,8 +444,25 @@ export function createUnloadedSessions(
         id: entry.id, tool: tools[entry.tool], ...displayedSession(entry.name, entry.title, basename(entry.folder) || '/'),
         status: 'unloaded', live: false, group: 'sessions', hasConversation: Boolean(entry.conversation),
       }));
-    return { running, unloaded };
+    const places = new Map(saved.flatMap(({ id, place }) => place === undefined ? [] : [[id, place] as const]));
+    return { running, unloaded, places };
   }
 
-  return { list, remember, unload, actOnSaved, renameSession, markRead };
+  function moveSession(id: string, move: MoveSession, records: () => AgentRecord[]) {
+    return changeSaved(async entries => {
+      const { running, unloaded, places } = await list(records(), entries);
+      const { agents } = agentList(running, unloaded, places);
+      const moved = agents.find(agent => agent.id === id && agent.group === 'sessions');
+      if (!moved) throw new SessionError('That session could not be found.', 404);
+      const order = movedOrder(agents, moved, move, places);
+      if (!order) throw new SessionError('The sessions beside that position have gone. Try moving the session again.', 409);
+      const savedIds = new Set(entries.map(entry => entry.id));
+      if ([...order.keys()].some(id => !savedIds.has(id))) {
+        throw new SessionError('Could not save the order yet. Try moving the session again.', 409);
+      }
+      return entries.map(entry => order.has(entry.id) ? { ...entry, place: order.get(entry.id) } : entry);
+    });
+  }
+
+  return { list, remember, unload, actOnSaved, renameSession, markRead, moveSession };
 }

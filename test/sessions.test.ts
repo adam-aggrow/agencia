@@ -11,7 +11,7 @@ import WebSocket from 'ws';
 import { createAgentScanner, runTmux } from '../src/server/agents.ts';
 import { startAgencia } from '../src/server/main.ts';
 import { connectTerminal } from '../src/server/terminal.ts';
-import type { AgentList } from '../src/shared/messages.ts';
+import type { AgentList, MoveSession } from '../src/shared/messages.ts';
 import { tmuxFixture, until } from './tmux-fixture.ts';
 
 const host = 'localhost:8767';
@@ -84,7 +84,8 @@ async function sessionsFixture(t: TestContext, cold = false) {
   await writeFile(boot, 'test-boot-one\n');
   await writeFile(join(f.bin, 'systemctl'), '#!/bin/bash\n[[ $* = is-system-running ]] || exit 1\nprintf "degraded\\n"\nexit 1\n',
     { mode: 0o700 });
-  const readSaved = async () => JSON.parse(await readFile(saved, 'utf8')) as { id: string; boot?: string; conversation?: string; read?: number }[];
+  const readSaved = async () => JSON.parse(await readFile(saved, 'utf8')) as
+    { id: string; boot?: string; conversation?: string; read?: number; place?: number }[];
   await writeFile(join(f.root, '.bashrc'), `export AGENCIA_TEST_BASHRC=loaded
 codex() { printf 'Fake agent failed to open\\n'; return 7; }
 grok() { printf 'Fake agent exited cleanly\\n'; }
@@ -133,6 +134,8 @@ exec "$@"
       send(path, `/sessions/${id}/${kind}`, headers, '');
     const rename = (id: string, name: string, headers: Record<string, string> = { Host: host, Origin: origin }) =>
       send(path, `/sessions/${id}/rename`, headers, JSON.stringify({ name }));
+    const move = (id: string, previous: MoveSession['previous'], next: MoveSession['next']) =>
+      send(path, `/sessions/${id}/move`, { Host: host, Origin: origin }, JSON.stringify({ previous, next }));
     async function watch() {
       const client = new WebSocket(`ws+unix://${path}:/agents`, { headers: { Host: host }, origin });
       let latest: AgentList;
@@ -140,7 +143,7 @@ exec "$@"
       await once(client, 'message');
       return () => latest;
     }
-    return { path, action, rename, watch, close: service.close };
+    return { path, action, rename, move, watch, close: service.close };
   }
   const server = await startServer();
 
@@ -178,7 +181,7 @@ test('creates a cold tmux server and keeps literal folder and session arguments'
   const folder = join(f.root, "two words.'\" $cash #S ## #{session_name};");
   await mkdir(folder);
   assert.equal(await f.started(await f.post(folder), folder), "two words_'\" $cash #S ## #{session_name};");
-  const duplicate = folder.replace('.', '_');
+  const duplicate = join(f.root, basename(folder).replace('.', '_'));
   await mkdir(duplicate);
   assert.equal(await f.started(await f.post(duplicate), duplicate), "two words_'\" $cash #S ## #{session_name};-2");
 });
@@ -642,8 +645,9 @@ test('an Agencia restart forgets a finished agent, and a new boot offers the oth
     return running.every(({ id, conversation }) =>
       saved.some(entry => entry.id === id && entry.boot === 'test-boot-one' && entry.conversation === conversation));
   }, 'The sessions and their conversations were not remembered.');
-  f.close();
   const [first, second, finished] = running;
+  assert.equal((await f.move(second.id, null, first.id)).status, 204);
+  f.close();
   process.kill(finished.pid, 'SIGTERM');
   await until(async () => !(await f.scan()).some(({ agent }) => agent.id === finished.id),
     'The finished fake agent was still running.');
@@ -651,7 +655,7 @@ test('an Agencia restart forgets a finished agent, and a new boot offers the oth
   const sameBoot = await f.startServer();
   const inSameBoot = await sameBoot.watch();
   assert.deepEqual(inSameBoot().agents.map(({ name, status }) => [name, status]),
-    [['first', 'running'], ['second', 'running'], ['legacy', 'unloaded']]);
+    [['second', 'running'], ['first', 'running'], ['legacy', 'unloaded']]);
   await until(async () => !(await f.readSaved()).some(entry => entry.id === finished.id),
     'The session that ended while Agencia was closed was not forgotten.');
   for (const kind of ['reload', 'remove']) assert.equal((await sameBoot.action(first.id, kind)).status, 404);
@@ -666,8 +670,8 @@ test('an Agencia restart forgets a finished agent, and a new boot offers the oth
 
   const newBoot = await f.startServer();
   const afterBoot = await newBoot.watch();
-  assert.deepEqual(afterBoot().agents.map(({ name, status }) => [name, status]).sort(),
-    [['first', 'unloaded'], ['legacy', 'unloaded'], ['second', 'unloaded']]);
+  assert.deepEqual(afterBoot().agents.map(({ name, status }) => [name, status]),
+    [['second', 'unloaded'], ['first', 'unloaded'], ['legacy', 'unloaded']]);
   assert.equal(await f.command('list-sessions'), '', 'An agent started without Reload.');
   assert.equal((await newBoot.rename(second.id, 'renamed')).status, 204);
   for (const { id, name, folder, conversation } of [first, second]) {
@@ -675,7 +679,105 @@ test('an Agencia restart forgets a finished agent, and a new boot offers the oth
       name === second.name ? 'renamed' : name);
   }
   assert.equal((await newBoot.action(legacy.id, 'remove')).status, 204);
+  await until(() => afterBoot().agents.filter(agent => agent.live).map(agent => agent.name).join() === 'renamed,first',
+    'The places should follow both reloaded sessions.');
   assert.deepEqual((await f.readSaved()).filter(entry => entry.boot !== 'test-boot-two'), []);
+});
+
+test('moves share one durable order across list parts and devices', async t => {
+  const f = await sessionsFixture(t);
+  const unloaded = { folder: f.root, tool: 'claude', name: 'Saved', title: 'Task' };
+  const [u, v] = ['31-11', '32-11'];
+  await mkdir(join(f.saved, '..'), { recursive: true });
+  await writeFile(f.saved, JSON.stringify([{ ...unloaded, id: v, savedAt: 1 }, { ...unloaded, id: u, savedAt: 2 }]));
+
+  async function start(): Promise<string> {
+    const response = await f.post(f.root);
+    await f.started(response, f.root);
+    return JSON.parse(response.body).id;
+  }
+  const a = await start();
+  const b = await start();
+  const c = await start();
+  const first = await f.watch();
+  const second = await f.watch();
+  const expectOrder = (...ids: string[]) => until(() => [first, second].every(view =>
+    view().agents.map(agent => agent.id).join() === ids.join()), `Expected both viewers to see ${ids.join(', ')}.`);
+  async function move(id: string, previous: string | null, next: string | null) {
+    assert.deepEqual(await f.move(id, previous, next), { status: 204, body: '' });
+  }
+  await expectOrder(a, b, c, u, v);
+  assert.ok((await f.readSaved()).every(record => record.place === undefined));
+  await move(c, null, a);
+  await expectOrder(c, a, b, u, v);
+  const d = await start();
+  await expectOrder(c, a, b, d, u, v);
+  await move(c, a, b);
+  await expectOrder(a, c, b, d, u, v);
+  await move(c, d, u);
+  await expectOrder(a, b, d, c, u, v);
+  const before = [first(), second()];
+  await move(u, a, b);
+  await until(() => first() !== before[0] && second() !== before[1], 'Both viewers should receive the unchanged visible order.');
+  await expectOrder(a, b, d, c, u, v);
+  const savedOrder = async () => (await f.readSaved()).filter(record => record.place !== undefined)
+    .sort((a, b) => a.place! - b.place!).map(record => [record.id, record.place]);
+  assert.deepEqual(await savedOrder(), [a, u, b, v, d, c].map((id, place) => [id, place]));
+  await move(v, null, u);
+  await expectOrder(a, b, d, c, v, u);
+
+  const pidFiles = join(f.root, '.claude/sessions');
+  await mkdir(pidFiles, { recursive: true });
+  const status = (id: string, status: string) => writeFile(join(pidFiles, id.split('-')[0] + '.json'),
+    JSON.stringify({ status, statusUpdatedAt: Date.now() }));
+  await Promise.all([status(b, 'waiting'), status(d, 'waiting')]);
+  await expectOrder(b, d, a, c, v, u);
+  await move(d, c, v);
+  await expectOrder(d, b, a, c, v, u);
+  await Promise.all([status(b, 'idle'), status(d, 'idle')]);
+  await expectOrder(a, d, b, c, v, u);
+
+  assert.equal((await f.action(v, 'remove')).status, 204);
+  await move(c, v, d);
+  await expectOrder(a, c, d, b, u);
+  await Promise.all([move(b, null, a), move(d, a, c)]);
+  await expectOrder(b, a, d, c, u);
+  assert.deepEqual(await savedOrder(), [b, a, d, c, u].map((id, place) => [id, place]));
+});
+
+test('move requests leave the saved order alone when access, body or neighbours are invalid', async t => {
+  const f = await sessionsFixture(t);
+  const first = JSON.parse((await f.post(f.root)).body).id;
+  const second = JSON.parse((await f.post(f.root)).body).id;
+  assert.equal((await f.move(second, null, first)).status, 204);
+  f.close();
+
+  const outside = '42-100';
+  const server = await f.startServer(async () => [...await f.scan(), {
+    agent: { id: outside, tool: 'Claude Code', name: 'Outside', detail: 'Fake', status: 'idle', live: false, group: 'other' },
+  }]);
+  const watch = await server.watch();
+  const before = await readFile(f.saved, 'utf8');
+  const valid = JSON.stringify({ previous: null, next: first });
+  for (const headers of [
+    { Host: 'wrong.test', Origin: 'http://wrong.test' },
+    { Host: host, Origin: 'http://wrong.test' },
+    { Host: host },
+  ] as Record<string, string>[]) {
+    assert.equal((await send(server.path, `/sessions/${second}/move`, headers, valid)).status, 403);
+  }
+  const post = (body: string) => send(server.path, `/sessions/${second}/move`, { Host: host, Origin: origin }, body);
+  for (const body of ['{', 'null', '{"previous":null}', '{"previous":false,"next":null}']) {
+    assert.equal((await post(body)).status, 400);
+  }
+  assert.equal((await post(valid + ' '.repeat(32 * 1024))).status, 413);
+  assert.equal((await server.move('3-4', null, first)).status, 404);
+  assert.equal((await server.move(outside, null, first)).status, 404);
+  const missing = await server.move(first, '3-4', outside);
+  assert.equal(missing.status, 409);
+  assert.match(missing.body, /sessions beside that position have gone/);
+  assert.equal(await readFile(f.saved, 'utf8'), before);
+  assert.deepEqual(watch().agents.map(agent => agent.id), [second, first, outside]);
 });
 
 test('marking a finished reply updates both viewers, survives restart and reload, and expires on new work', async t => {
@@ -722,11 +824,14 @@ test('marking a finished reply updates both viewers, survives restart and reload
   assert.equal(watch().agents[1].statusSince, first);
   assert.equal(watch().agents[1].midTask, true);
   assert.equal((await f.readSaved()).find(entry => entry.id === id)?.read, first);
+  assert.equal((await f.move(older, id, null)).status, 204);
+  await until(() => watch().agents[0].id === id, 'The saved move should put the marked session first.');
+  assert.equal((await f.readSaved()).find(entry => entry.id === id)?.read, first);
 
   await status('idle', 12_000);
-  await until(() => watch().agents[1]?.midTask === false, 'The background command should finish.');
-  assert.equal(watch().agents[1].status, 'idle');
-  assert.equal(watch().agents[1].statusSince, first);
+  await until(() => watch().agents[0]?.midTask === false, 'The background command should finish.');
+  assert.equal(watch().agents[0].status, 'idle');
+  assert.equal(watch().agents[0].statusSince, first);
   f.close();
 
   const restarted = await f.startServer();
@@ -736,6 +841,7 @@ test('marking a finished reply updates both viewers, survives restart and reload
   assert.equal((await restarted.action(id, 'unload')).status, 204);
   await until(() => afterRestart().agents.find(agent => agent.id === id)?.status === 'unloaded', 'The session should unload.');
   assert.equal((await f.readSaved()).find(entry => entry.id === id)?.read, first);
+  assert.equal((await f.readSaved()).find(entry => entry.id === id)?.place, 0);
   const reloaded = await restarted.action(id, 'reload');
   assert.equal(await f.started(reloaded, f.root, '--resume', 'chat'), name);
   const previous = id;
@@ -745,6 +851,7 @@ test('marking a finished reply updates both viewers, survives restart and reload
   await until(() => afterRestart().agents.find(agent => agent.id === id)?.statusSince === first, 'Reload should show the same reply.');
   assert.equal(afterRestart().agents.find(agent => agent.id === id)?.status, 'idle');
   assert.equal((await f.readSaved()).find(entry => entry.id === id)?.read, first);
+  assert.equal((await f.readSaved()).find(entry => entry.id === id)?.place, 0);
 
   await reply('How about now?', 14_000);
   await until(() => afterRestart().agents[0]?.status === 'needs', 'A new question should take priority.');
@@ -763,4 +870,5 @@ test('marking a finished reply updates both viewers, survives restart and reload
   await until(() => afterRestart().agents.find(agent => agent.id === id)?.status === 'done', 'The finished reply should be Done.');
   assert.equal((await restarted.action(id, 'read')).status, 204);
   await until(() => afterRestart().agents.find(agent => agent.id === id)?.status === 'idle', 'Done should be markable.');
+  assert.equal((await f.readSaved()).find(entry => entry.id === id)?.place, 0);
 });

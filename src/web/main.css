@@ -28,6 +28,10 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .row { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; column-gap: 8px; width: 100%; padding: 8px 12px; border-radius: 8px; text-align: left; }
 .row:hover { background: color-mix(in srgb, var(--select) 55%, transparent); }
 .row[aria-current=true] { background: var(--select); }
+#sessions .row { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.list:has(.moving-row) { overflow-anchor: none; cursor: grabbing; }
+.list .moving-row > .row { position: relative; z-index: 1; cursor: grabbing; background: var(--surface); box-shadow: 0 3px 12px #0003; }
+.move-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .sub { grid-column: 2 / -1; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .age { color: var(--muted); font-size: 12px; line-height: 20px; }

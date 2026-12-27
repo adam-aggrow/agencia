@@ -1,4 +1,5 @@
 import type { Agent, AgentList } from '../shared/messages.ts';
+import { makeSessionArrangement, placeRow } from './arrange-sessions.ts';
 import { makeNewSession } from './new-session.ts';
 import { makeRenameSession } from './rename-session.ts';
 import { makeSavedSessions } from './saved-sessions.ts';
@@ -76,6 +77,11 @@ const savedSessions = makeSavedSessions(
     (rename.hidden || rename.disabled ? element('title') : rename).focus();
   },
 );
+const arrangement = makeSessionArrangement(list, groups.sessions, element('move-status'), orderRows,
+  connectList, message => {
+    text(element('move-error'), selected ? message : '');
+    text(element('list-error'), selected ? '' : message);
+  });
 
 function text(node: Element, value: string) {
   if (node.textContent !== value) node.textContent = value;
@@ -175,14 +181,22 @@ function openStartedAgent() {
   return true;
 }
 
-function updateList(snapshot: AgentList) {
+function orderRows() {
+  const positions = { sessions: groups.sessions.firstElementChild, other: groups.other.firstElementChild };
+  for (const { id, group } of agents) {
+    const row = rows.get(id)!;
+    if (row !== positions[group]) placeRow(groups[group], row, positions[group]);
+    positions[group] = row.nextElementSibling;
+  }
+}
+
+function updateList(snapshot: AgentList, fresh: boolean) {
   const firstList = !loaded;
   loaded = true;
   agents = snapshot.agents;
   savedSessions.updated(agents);
   document.title = snapshot.needsCount ? `(${snapshot.needsCount}) Agencia` : 'Agencia';
   sidebar.setNeedsCount(snapshot.needsCount);
-  const active = document.activeElement;
   const present = new Set(agents.map(agent => agent.id));
   for (const [id, row] of rows) {
     if (present.has(id)) continue;
@@ -190,8 +204,6 @@ function updateList(snapshot: AgentList) {
     rows.delete(id);
   }
 
-  let group: HTMLElement | undefined;
-  let position: Element | null = null;
   for (const agent of agents) {
     let row = rows.get(agent.id);
     if (!row) {
@@ -204,15 +216,14 @@ function updateList(snapshot: AgentList) {
       });
       rows.set(agent.id, row);
     }
-    if (group !== groups[agent.group]) {
-      group = groups[agent.group];
-      position = group.firstElementChild;
+    if (row.parentElement !== groups[agent.group]) placeRow(groups[agent.group], row, null);
+    if (agent.group === 'sessions' && row.dataset.session !== agent.id) {
+      row.dataset.session = agent.id;
+      row.firstElementChild!.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
+    } else if (agent.group === 'other' && row.dataset.session) {
+      delete row.dataset.session;
+      row.firstElementChild!.removeAttribute('aria-keyshortcuts');
     }
-    if (row !== position) {
-      if (row.parentElement === group && typeof group.moveBefore === 'function') group.moveBefore(row, position);
-      else group.insertBefore(row, position);
-    }
-    position = row.nextElementSibling;
 
     const mark = row.querySelector('.mark')!;
     const status = row.querySelector('.status')!;
@@ -225,9 +236,7 @@ function updateList(snapshot: AgentList) {
     text(row.querySelector('.location')!, ` · ${agent.tool} · ${agent.detail}`);
   }
   split.hidden = groups.other.hidden = !groups.other.childElementCount;
-  if (active instanceof HTMLElement && list.contains(active) && document.activeElement !== active) {
-    active.focus({ preventScroll: true });
-  }
+  arrangement.render(fresh);
   updateAges();
   if (openStartedAgent()) return;
   if (firstList || (!selected && !phone.matches)) selectFromAddress();
@@ -236,9 +245,14 @@ function updateList(snapshot: AgentList) {
 
 function connectList() {
   const socket = new WebSocket(socketUrl('/agents'));
+  clearTimeout(listRetry);
+  listSocket?.close();
   listSocket = socket;
+  let fresh = true;
   socket.onmessage = event => {
-    if (socket === listSocket) updateList(JSON.parse(event.data));
+    if (socket !== listSocket) return;
+    updateList(JSON.parse(event.data), fresh);
+    fresh = false;
   };
   socket.onclose = () => {
     if (socket === listSocket) listRetry = window.setTimeout(connectList, retryDelay);

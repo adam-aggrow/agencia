@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { basename, isAbsolute, join, sep } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { tools, type FolderGroup, type StartSession, type StartedSession } from '../shared/messages.ts';
+import { tools, type FolderGroup, type MoveSession, type StartSession, type StartedSession } from '../shared/messages.ts';
 import { isViewingSession, runTmux } from './agents.ts';
 import { resumeFlags, validConversationId } from './conversations.ts';
 
@@ -109,6 +109,16 @@ export async function readRenameRequest(request: IncomingMessage) {
   }
   if (isViewingSession(name)) throw new SessionError('Choose a name Agencia does not use for terminal views.', 400);
   return name;
+}
+
+export async function readMoveRequest(request: IncomingMessage): Promise<MoveSession> {
+  const message = 'Send the sessions on either side of the new position.';
+  const input = await readSessionRequest(request, message) as Partial<Record<keyof MoveSession, unknown>> | null;
+  const { previous, next } = input ?? {};
+  const neighbour = (value: unknown): value is string | null =>
+    value === null || (typeof value === 'string' && /^\d+-\d+$/.test(value));
+  if (!neighbour(previous) || !neighbour(next)) throw new SessionError(message, 400);
+  return { previous, next };
 }
 
 export function duplicateSessionName(name: string) {

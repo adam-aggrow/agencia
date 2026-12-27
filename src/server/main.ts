@@ -2,11 +2,13 @@ import { execFile } from 'node:child_process';
 import { readdir, readFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { isIPv4 } from 'node:net';
+import { homedir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { AgentList } from '../shared/messages.ts';
-import { agentList, createAgentScanner, type AgentRecord } from './agents.ts';
+import { agentList, createAgentScanner, runTmux, type AgentRecord } from './agents.ts';
+import { createConversationFinder } from './conversations.ts';
 import { createSessionStarter, listFolders, readRenameRequest, readStartRequest, SessionError } from './sessions.ts';
 import { connectTerminal, validSize } from './terminal.ts';
 import { createUnloadedSessions } from './unloaded.ts';
@@ -89,7 +91,7 @@ function listen(server: Server, host: string): Promise<void> {
 }
 
 export async function startAgencia({
-  scan = createAgentScanner(),
+  scan,
   getTailnet = readTailnet,
   bind = listen,
   attach = connectTerminal,
@@ -103,8 +105,14 @@ export async function startAgencia({
   sessions?: Parameters<typeof createSessionStarter>[1] & Parameters<typeof createUnloadedSessions>[2];
   assets: Map<string, Asset>;
 }) {
+  const conversations = createConversationFinder(sessions?.home ?? homedir(), sessions?.proc ?? '/proc');
+  const scanAgents = scan ?? createAgentScanner({
+    home: sessions?.home, proc: sessions?.proc, conversations,
+    command: (...args) => runTmux(args, sessions?.env),
+  });
   let agents = new Map<string, AgentRecord>();
-  let list = JSON.stringify({ agents: [], needsCount: 0 } satisfies AgentList);
+  let snapshot: AgentList = { agents: [], needsCount: 0 };
+  let list = JSON.stringify(snapshot);
   let stopped = false;
   let scans = Promise.resolve();
   let tailnet: Tailnet | undefined;
@@ -118,7 +126,7 @@ export async function startAgencia({
       if (record.pane?.pane === pane && record.pane.session === session) return record.agent.id;
     }
   }, sessions);
-  const saved = createUnloadedSessions(id => agents.get(id), startSession, sessions);
+  const saved = createUnloadedSessions(id => agents.get(id), startSession, sessions, conversations);
 
   function sendList(socket: WebSocket) {
     const viewer = viewers.get(socket);
@@ -132,21 +140,25 @@ export async function startAgencia({
     });
   }
 
-  function refreshAgents() {
+  function refreshAgents(rescan = true) {
     // Queue requests as they arrive, including when a rename finishes during a scan.
     const next = scans.then(async () => {
       if (stopped) return;
-      const records = await scan();
+      const records = rescan ? await scanAgents() : [...agents.values()];
       if (stopped) return;
-      agents = new Map(records.map(record => [record.agent.id, record]));
+      if (rescan) {
+        agents = new Map(records.map(record => [record.agent.id, record]));
+        if (scan) conversations.forgetExcept(new Set(agents.keys()));
+      }
       const { running, unloaded } = await saved.list(records);
       if (stopped) return;
-      list = JSON.stringify(agentList(running, unloaded));
+      snapshot = agentList(running, unloaded);
+      list = JSON.stringify(snapshot);
       viewers.forEach((_, socket) => sendList(socket));
       for (const [socket, terminal] of terminals) {
         if (agents.get(terminal.id)?.pane?.pane !== terminal.pane) socket.close();
       }
-      void saved.remember(records);
+      if (rescan) void saved.remember(records);
     });
     scans = next.catch(error => {
       console.error('Could not read the agent list.', error);
@@ -182,7 +194,7 @@ export async function startAgencia({
         response.writeHead(200, json).end(JSON.stringify(groups));
         return;
       }
-      const action = /^\/sessions\/(\d+-\d+)\/(unload|reload|remove|rename)$/.exec(path);
+      const action = /^\/sessions\/(\d+-\d+)\/(unload|reload|remove|rename|read)$/.exec(path);
       if (request.method === 'POST' && (path === '/sessions' || action)) {
         if (stopped || !sameOrigin(host, request.headers.origin)) {
           response.writeHead(403).end();
@@ -197,19 +209,31 @@ export async function startAgencia({
             if (kind === 'unload') {
               await saved.unload(id);
               response.writeHead(204).end();
+            } else if (kind === 'read') {
+              const shown = snapshot.agents.find(agent => agent.id === id);
+              if (!shown) throw new SessionError('That session could not be found.', 404);
+              const record = agents.get(id);
+              if (record && (shown.status === 'needs' || shown.status === 'done')) {
+                await saved.markRead(record, shown);
+                await refreshAgents(false);
+              }
+              response.writeHead(204).end();
             } else if (kind === 'rename') {
               await saved.renameSession(id, await readRenameRequest(request), refreshAgents);
               response.writeHead(204).end();
             } else {
               const started = await saved.actOnSaved(id, kind === 'reload' ? 'reload' : 'remove');
-              if (started) response.writeHead(201, json).end(JSON.stringify(started));
-              else response.writeHead(204).end();
+              if (started) {
+                await refreshAgents(false);
+                response.writeHead(201, json).end(JSON.stringify(started));
+              } else response.writeHead(204).end();
             }
           }
         } catch (error) {
           const status = error instanceof SessionError ? error.status : 500;
+          const kind = action?.[2] ?? 'start';
           const message = error instanceof SessionError ? error.message :
-            `Could not ${action?.[2] ?? 'start'} the session.`;
+            kind === 'read' ? 'Could not mark the session as read.' : `Could not ${kind} the session.`;
           if (status === 413) {
             response.setHeader('Connection', 'close');
             request.resume();

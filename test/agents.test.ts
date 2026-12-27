@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { createAgentScanner } from '../src/server/agents.ts';
 
@@ -47,7 +48,7 @@ async function fixture(t: TestContext) {
   }
 
   return {
-    scan, process, panes, titles, screens, captures,
+    root, home, scan, process, panes, titles, screens, captures,
     setTime: (time: number) => { now = time; },
     claude: (pid: number, body: string) => writeFile(join(sessions, `${pid}.json`), body),
   };
@@ -216,4 +217,84 @@ test('a named tmux session gives the title, and an unnamed one keeps the agent t
     ['river-notes', 'Agent task', true], ['Agent task', 'workbench', true],
     ['agencia-2', 'showcraft', true], ['Agent task', 'engram', false],
   ]);
+});
+
+test('Claude finishes, asks, switches from shell to idle at the same age, and gives prompts priority', async t => {
+  const f = await fixture(t);
+  await f.process(42, 'claude', 1, 8, 'engram');
+  const projects = join(f.home, '.claude/projects/fake');
+  await mkdir(projects, { recursive: true });
+  const transcript = join(projects, 'chat.jsonl');
+  const since = 7_000;
+  const show = async (status: string, updated: number, sessionId = 'chat') => {
+    await f.claude(42, JSON.stringify({ sessionId, status, statusUpdatedAt: updated }));
+    const [{ agent }] = await f.scan();
+    return [agent.status, agent.statusSince, agent.midTask];
+  };
+  const reply = (text: string, stop_reason = 'end_turn') => JSON.stringify({
+    type: 'assistant', timestamp: new Date(since).toISOString(),
+    message: { stop_reason, content: [{ type: 'text', text }] },
+  }) + '\n';
+  assert.deepEqual(await show('idle', 10_000), ['idle', 10_000, false]);
+  await writeFile(transcript, reply('Finished.'));
+  assert.deepEqual(await show('idle', 10_000), ['done', since, false]);
+  assert.deepEqual(await show('shell', 11_000), ['working', since, true]);
+  assert.deepEqual(await show('waiting', 12_000), ['needs', 12_000, true]);
+
+  await appendFile(transcript, reply('Shall I continue?'));
+  assert.deepEqual(await show('busy', 13_000), ['working', 13_000, true]);
+  assert.deepEqual(await show('shell', 14_000), ['needs', since, true]);
+  assert.deepEqual(await show('idle', 15_000), ['needs', since, false]);
+  assert.deepEqual(await show('waiting', 16_000), ['needs', 16_000, true]);
+  assert.deepEqual(await show('idle', 17_000, 'cleared'), ['idle', 17_000, false]);
+  await appendFile(transcript, reply('Stopped', 'tool_use'));
+  assert.deepEqual(await show('idle', 18_000), ['idle', 18_000, false]);
+  assert.deepEqual(await show('unknown', 19_000), ['running', undefined, undefined]);
+});
+
+test('Codex and OpenCode finish through the conversation finder while pane work keeps priority', async t => {
+  const f = await fixture(t);
+  await f.process(42, 'codex', 1, 8, 'work');
+  await f.process(43, 'opencode', 2, 9, 'work');
+  f.panes.push('$1\t@1\t%1\t/dev/pts/1\tcodex', '$2\t@2\t%2\t/dev/pts/2\topencode');
+  f.titles.set('%1', 'Codex task | work');
+  f.titles.set('%2', 'OC | OpenCode task');
+  const day = join(f.home, '.codex/sessions/2026/12/27');
+  await mkdir(day, { recursive: true });
+  await writeFile(join(f.home, '.codex/session_index.jsonl'), JSON.stringify({ id: 'codex_chat', thread_name: 'Codex task' }));
+  const rollout = join(day, 'rollout-2026-12-27T12-00-00-codex_chat.jsonl');
+  await writeFile(rollout, JSON.stringify({ payload: { cwd: join(f.root, 'work'), source: 'cli' } }) + '\n');
+  const commit = (text: string) => appendFile(rollout, JSON.stringify({
+    type: 'event_msg', payload: { type: 'task_complete', completed_at: 7, last_agent_message: text },
+  }) + '\n');
+
+  const dbPath = join(f.home, '.local/share/opencode/opencode.db');
+  await mkdir(join(dbPath, '..'), { recursive: true });
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE session (id TEXT, title TEXT, parent_id TEXT, directory TEXT, time_updated INTEGER);
+      CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT);
+      CREATE TABLE part (id TEXT, message_id TEXT, data TEXT);
+    `);
+    db.prepare('INSERT INTO session VALUES (?, ?, NULL, ?, 1)').run('open_chat', 'OpenCode task', join(f.root, 'work'));
+    const states = async () => (await f.scan()).map(({ agent }) => [agent.id, agent.status, agent.statusSince, agent.midTask]);
+    assert.deepEqual(await states(), [['42-8', 'idle', undefined, false], ['43-9', 'running', undefined, undefined]]);
+    await commit('Finished.');
+    db.prepare('INSERT INTO message VALUES (?, ?, 1, ?)').run('msg', 'open_chat',
+      JSON.stringify({ role: 'assistant', finish: 'stop', time: { completed: 8_000 } }));
+    db.prepare('INSERT INTO part VALUES (?, ?, ?)').run('part', 'msg', JSON.stringify({ type: 'text', text: 'Ready?' }));
+    assert.deepEqual(await states(), [['43-9', 'needs', 8_000, false], ['42-8', 'done', 7_000, false]]);
+    await commit('Ready for review?');
+    f.titles.set('%1', '⠧ Codex task | work');
+    assert.deepEqual(await states(), [['43-9', 'needs', 8_000, false], ['42-8', 'working', 10_000, true]]);
+    f.setTime(14_000);
+    f.titles.set('%1', '[ ! ] Action Required | Codex task | work');
+    assert.deepEqual(await states(), [['42-8', 'needs', 14_000, true], ['43-9', 'needs', 8_000, false]]);
+    f.titles.set('%1', 'Codex task | work');
+    db.exec(`UPDATE part SET data = '{"type":"text","text":"Finished."}'`);
+    assert.deepEqual(await states(), [['42-8', 'needs', 7_000, false], ['43-9', 'done', 8_000, false]]);
+  } finally {
+    db.close();
+  }
 });

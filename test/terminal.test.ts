@@ -62,7 +62,7 @@ test('the linked client shows and types into the selected pane and leaves the de
     'The linked session remained after closing the terminal.');
   assert.equal(await command('display-message', '-p', '-t', pane, '#{pane_pid}'), agentPid);
   process.kill(Number(agentPid), 0);
-  desktop.client.kill();
+  process.kill(desktop.client.pid, 'SIGHUP');
   await desktop.exited;
 });
 
@@ -87,8 +87,8 @@ test('a new session with a renamed session\'s old name keeps its own terminal an
   assert.ok(!other.output().includes('first agent'));
   await command('new-window', '-d', '-t', 'media:', 'bash', '-c', 'read -r');
   assert.equal(await command('list-windows', '-t', second.session, '-F', '#{window_id}'), second.window);
-  viewer.client.kill();
-  other.client.kill();
+  process.kill(viewer.client.pid, 'SIGHUP');
+  process.kill(other.client.pid, 'SIGHUP');
   await Promise.all([viewer.exited, other.exited]);
   await until(async () => (await command('list-sessions', '-F', '#{session_name}')) === 'media\nwork',
     'A viewing session remained.');
@@ -114,7 +114,7 @@ test('typing on the desktop restores the shared window to its size', async t => 
   desktop.client.write('take back size\r');
   await until(async () => (await dimensions()) === '160x44', 'Desktop typing did not restore the window size.');
   await until(() => desktop.output().includes('read: take back size'), 'Desktop typing did not reach the fake agent.');
-  phone.client.kill();
+  process.kill(phone.client.pid, 'SIGHUP');
   await phone.exited;
 });
 

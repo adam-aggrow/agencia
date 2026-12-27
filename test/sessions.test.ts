@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -84,7 +84,7 @@ async function sessionsFixture(t: TestContext, cold = false) {
   await writeFile(boot, 'test-boot-one\n');
   await writeFile(join(f.bin, 'systemctl'), '#!/bin/bash\n[[ $* = is-system-running ]] || exit 1\nprintf "degraded\\n"\nexit 1\n',
     { mode: 0o700 });
-  const readSaved = async () => JSON.parse(await readFile(saved, 'utf8')) as { id: string; boot?: string; conversation?: string }[];
+  const readSaved = async () => JSON.parse(await readFile(saved, 'utf8')) as { id: string; boot?: string; conversation?: string; read?: number }[];
   await writeFile(join(f.root, '.bashrc'), `export AGENCIA_TEST_BASHRC=loaded
 codex() { printf 'Fake agent failed to open\\n'; return 7; }
 grok() { printf 'Fake agent exited cleanly\\n'; }
@@ -95,6 +95,9 @@ printf '%s\\0' "$PWD" "$AGENCIA_TEST_BASHRC" "$@" > "$HOME/agent-$$"
 ln -s "/proc/$$" "$HOME/proc/$$"
 IFS= read -r
 `, { mode: 0o700 });
+  for (const tool of ['codex', 'grok', 'agy', 'opencode']) {
+    await writeFile(join(f.bin, tool), '#!/bin/bash\nexit 127\n', { mode: 0o700 });
+  }
   await writeFile(join(f.bin, 'systemd-run'), `#!/bin/bash
 [[ ! -v TMUX && ! -v TMUX_PANE && ! -v npm_config_prefix && ! -v INIT_CWD && $PATH != */node_modules/* ]] || exit 8
 printf '%s\\0' "$@" > "$HOME/scope.log"
@@ -103,6 +106,7 @@ shift 4
 exec "$@"
 `, { mode: 0o700 });
 
+  await f.verifyAgents('claude', 'codex', 'grok', 'agy', 'opencode');
   const scan = createAgentScanner({
     proc, home: f.root, command: (...args) => runTmux(args, f.env),
   });
@@ -520,7 +524,7 @@ test('action requests reject disallowed origins, hosts, unknown ids and agents o
   assert.equal((await f.rename(id, 'x'.repeat(33 * 1024))).status, 413);
   assert.equal(await readFile(f.saved, 'utf8'), original);
   assert.equal(await f.command('list-sessions', '-F', '#{session_name}'), originalName);
-  outside.client.kill();
+  process.kill(outside.client.pid, 'SIGHUP');
   await outside.exited;
 });
 
@@ -672,4 +676,91 @@ test('an Agencia restart forgets a finished agent, and a new boot offers the oth
   }
   assert.equal((await newBoot.action(legacy.id, 'remove')).status, 204);
   assert.deepEqual((await f.readSaved()).filter(entry => entry.boot !== 'test-boot-two'), []);
+});
+
+test('marking a finished reply updates both viewers, survives restart and reload, and expires on new work', async t => {
+  const f = await sessionsFixture(t);
+  const project = join(f.root, '.claude/projects/fake');
+  const pidFiles = join(f.root, '.claude/sessions');
+  await mkdir(project, { recursive: true });
+  await mkdir(pidFiles, { recursive: true });
+  const order = await f.post(f.root);
+  await f.started(order, f.root);
+  const older: string = JSON.parse(order.body).id;
+  const start = await f.post(f.root);
+  await f.started(start, f.root);
+  let id: string = JSON.parse(start.body).id;
+  const { name } = (await f.scan()).find(record => record.agent.id === id)!.agent;
+  const status = (current: string, statusUpdatedAt: number) =>
+    writeFile(join(pidFiles, id.split('-')[0] + '.json'), JSON.stringify({ sessionId: 'chat', status: current, statusUpdatedAt }));
+  const reply = (text: string, time: number) => appendFile(join(project, 'chat.jsonl'), JSON.stringify({
+    type: 'assistant', timestamp: new Date(time).toISOString(),
+    message: { stop_reason: 'end_turn', content: [{ type: 'text', text }] },
+  }) + '\n');
+  const first = 10_000;
+  await reply('Which one?', first);
+  await status('shell', 11_000);
+  const watch = await f.watch();
+  const otherViewer = await f.watch();
+  await until(() => watch().agents[0]?.id === id && otherViewer().needsCount === 1, 'Both viewers should see the question.');
+  assert.deepEqual(watch().agents.map(agent => agent.id), [id, older]);
+  assert.equal(watch().agents[0].midTask, true);
+
+  for (const headers of [
+    { Host: 'wrong.test', Origin: 'http://wrong.test' },
+    { Host: host, Origin: 'http://wrong.test' },
+    { Host: host },
+  ] as Record<string, string>[]) {
+    assert.equal((await f.action(id, 'read', headers)).status, 403);
+    assert.equal(watch().needsCount, 1);
+  }
+  assert.equal((await f.action('3-4', 'read')).status, 404);
+  assert.equal((await f.action(older, 'read')).status, 204);
+  assert.equal((await f.action(id, 'read')).status, 204);
+  await until(() => watch().needsCount === 0 && otherViewer().needsCount === 0, 'Both viewers should see the mark.');
+  assert.deepEqual(watch().agents.map(agent => agent.id), [older, id]);
+  assert.equal(watch().agents[1].statusSince, first);
+  assert.equal(watch().agents[1].midTask, true);
+  assert.equal((await f.readSaved()).find(entry => entry.id === id)?.read, first);
+
+  await status('idle', 12_000);
+  await until(() => watch().agents[1]?.midTask === false, 'The background command should finish.');
+  assert.equal(watch().agents[1].status, 'idle');
+  assert.equal(watch().agents[1].statusSince, first);
+  f.close();
+
+  const restarted = await f.startServer();
+  const afterRestart = await restarted.watch();
+  assert.equal(afterRestart().agents.find(agent => agent.id === id)?.status, 'idle');
+
+  assert.equal((await restarted.action(id, 'unload')).status, 204);
+  await until(() => afterRestart().agents.find(agent => agent.id === id)?.status === 'unloaded', 'The session should unload.');
+  assert.equal((await f.readSaved()).find(entry => entry.id === id)?.read, first);
+  const reloaded = await restarted.action(id, 'reload');
+  assert.equal(await f.started(reloaded, f.root, '--resume', 'chat'), name);
+  const previous = id;
+  id = JSON.parse(reloaded.body).id;
+  assert.notEqual(id, previous);
+  await status('idle', 13_000);
+  await until(() => afterRestart().agents.find(agent => agent.id === id)?.statusSince === first, 'Reload should show the same reply.');
+  assert.equal(afterRestart().agents.find(agent => agent.id === id)?.status, 'idle');
+  assert.equal((await f.readSaved()).find(entry => entry.id === id)?.read, first);
+
+  await reply('How about now?', 14_000);
+  await until(() => afterRestart().agents[0]?.status === 'needs', 'A new question should take priority.');
+  assert.equal(afterRestart().needsCount, 1);
+  await status('waiting', 15_000);
+  await until(() => afterRestart().agents[0]?.midTask === true, 'The live prompt should take priority.');
+  assert.equal((await restarted.action(id, 'read')).status, 204);
+  await until(() => afterRestart().needsCount === 0, 'The live prompt should be marked.');
+  assert.equal(afterRestart().agents.find(agent => agent.id === id)?.midTask, true);
+
+  await status('busy', 16_000);
+  await until(async () => afterRestart().agents.find(agent => agent.id === id)?.status === 'working' &&
+    (await f.readSaved()).find(entry => entry.id === id)?.read === undefined, 'Work should clear the stored mark.');
+  await reply('Finished.', 17_000);
+  await status('idle', 18_000);
+  await until(() => afterRestart().agents.find(agent => agent.id === id)?.status === 'done', 'The finished reply should be Done.');
+  assert.equal((await restarted.action(id, 'read')).status, 204);
+  await until(() => afterRestart().agents.find(agent => agent.id === id)?.status === 'idle', 'Done should be markable.');
 });

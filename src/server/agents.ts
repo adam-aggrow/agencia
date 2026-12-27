@@ -4,6 +4,8 @@ import { homedir, hostname } from 'node:os';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import { tools, type Agent, type AgentList, type RunningStatus, type Tool } from '../shared/messages.ts';
+import { createConversationFinder, validConversationId } from './conversations.ts';
+import { createReplyReader } from './replies.ts';
 
 interface Process {
   pid: number;
@@ -24,6 +26,8 @@ export interface AgentRecord {
   pane?: Pane;
   session?: { tool: Tool; folder: string; name: string; title: string };
   conversationTitle?: string;
+  claudeId?: string | null;
+  started?: Pick<Process, 'pid' | 'start'>;
 }
 
 const exec = promisify(execFile);
@@ -65,19 +69,20 @@ export function isViewingSession(name: string) {
 }
 
 export function agentList(running: AgentRecord[], unloaded: Agent[]): AgentList {
-  const agents = running.map(({ agent }) => agent);
-  const needsFirst = (a: Agent, b: Agent) => Number(b.status === 'needs') - Number(a.status === 'needs');
+  function group(name: Agent['group']) {
+    return running.filter(({ agent }) => agent.group === name).sort((a, b) => {
+      const priority = Number(b.agent.status === 'needs') - Number(a.agent.status === 'needs');
+      // Acknowledging a question restores the process's original place in its group.
+      return priority || (a.started && b.started ? oldestFirst(a.started, b.started) : 0);
+    }).map(({ agent }) => agent);
+  }
   return {
-    agents: [
-      ...agents.filter(agent => agent.group === 'sessions').sort(needsFirst),
-      ...unloaded,
-      ...agents.filter(agent => agent.group === 'other').sort(needsFirst),
-    ],
-    needsCount: agents.filter(agent => agent.status === 'needs').length,
+    agents: [...group('sessions'), ...unloaded, ...group('other')],
+    needsCount: running.filter(({ agent }) => agent.status === 'needs').length,
   };
 }
 
-function oldestFirst(a: Process, b: Process): number {
+function oldestFirst(a: Pick<Process, 'pid' | 'start'>, b: Pick<Process, 'pid' | 'start'>): number {
   return a.start === b.start ? a.pid - b.pid : a.start < b.start ? -1 : 1;
 }
 
@@ -102,7 +107,7 @@ interface StatusDetails {
   conversationTitle?: string;
 }
 
-async function claudeDetails(file: string): Promise<StatusDetails> {
+async function claudeDetails(file: string): Promise<StatusDetails & { shell?: boolean; claudeId: string | null }> {
   try {
     const record = JSON.parse(await readFile(file, 'utf8'));
     const status = claudeStatuses.get(record?.status) ?? 'running';
@@ -111,10 +116,12 @@ async function claudeDetails(file: string): Promise<StatusDetails> {
     return {
       name: typeof record?.name === 'string' ? record.name.trim() : undefined,
       status,
+      shell: record?.status === 'shell',
+      claudeId: validConversationId(record?.sessionId) ? record.sessionId : null,
       statusSince: status !== 'running' && Number.isFinite(timestamp) ? timestamp : undefined,
     };
   } catch {
-    return { status: 'running' };
+    return { status: 'running', claudeId: null };
   }
 }
 
@@ -170,8 +177,10 @@ export function createAgentScanner({
   command = tmux,
   device = async (path: string) => (await stat(path)).rdev,
   now = Date.now,
+  conversations = createConversationFinder(home, proc),
 } = {}) {
-  let previous = new Map<string, Agent>();
+  const replies = createReplyReader();
+  let previous = new Map<string, StatusDetails>();
 
   return async (): Promise<AgentRecord[]> => {
     const [entries, panes] = await Promise.all([readdir(proc), findPanes(command, device)]);
@@ -203,31 +212,55 @@ export function createAgentScanner({
       const { pane, sessionName } = panes.get(process.tty) ?? {};
       const tool = process.name as Tool;
       const id = `${process.pid}-${process.start}`;
+      let shell = false;
+      let claudeId: string | null | undefined;
       let details: StatusDetails = { status: 'running' };
       if (tool === 'claude') {
-        details = await claudeDetails(join(home, '.claude', 'sessions', `${process.pid}.json`));
+        const claude = await claudeDetails(join(home, '.claude', 'sessions', `${process.pid}.json`));
+        ({ claudeId, shell = false } = claude);
+        details = claude;
       } else if (pane && (tool === 'codex' || tool === 'agy')) {
         details = await paneDetails(tool, folder, pane, command);
-        const before = previous.get(id);
-        if (before && details.status !== 'running') {
-          details.statusSince = before.status === details.status ? before.statusSince : observedAt;
-        }
       } else if (pane && tool === 'opencode') {
         const title = await command('display-message', '-p', '-t', pane.pane, '#{pane_title}');
         if (title.trim() === 'OpenCode') details.conversationTitle = '';
         else details.conversationTitle = /^OC \| (.*)\n?$/.exec(title)?.[1];
       }
+      const before = previous.get(id);
+      const ownStatus = details.status;
+      if (details.statusSince === undefined && (ownStatus === 'needs' ||
+        (ownStatus !== 'running' && (tool === 'codex' || tool === 'agy')))) {
+        if (before?.status === ownStatus) details.statusSince = before.statusSince;
+        else if (before && (ownStatus !== 'needs' || before.status !== 'running')) details.statusSince = observedAt;
+      }
       const title = details.name || folder;
       const agent: Agent = {
         id, tool: tools[tool], ...displayedSession(sessionName, title, folder),
-        status: details.status, statusSince: details.statusSince, live: Boolean(pane), group: pane ? 'sessions' : 'other',
+        status: ownStatus, statusSince: details.statusSince, live: Boolean(pane), group: pane ? 'sessions' : 'other',
+        midTask: ownStatus === 'running' ? undefined : ownStatus !== 'idle',
       };
+      if ((tool === 'claude' && (ownStatus === 'idle' || shell)) ||
+        (tool === 'codex' && ownStatus === 'idle') || (tool === 'opencode' && ownStatus === 'running')) {
+        const conversation = await conversations.locate({ id, tool, folder: cwd,
+          title: details.conversationTitle, claudeId: claudeId ?? undefined });
+        const reply = conversation && await replies.read(id, tool, conversation);
+        if (reply) {
+          agent.statusSince = reply.time;
+          if (reply.asks) agent.status = 'needs';
+          else if (!shell) agent.status = 'done';
+          agent.midTask = shell;
+        }
+      }
       const session = cwd && sessionName ? { tool, folder: cwd, name: sessionName, title } : undefined;
-      return { agent, pane, session, conversationTitle: details.conversationTitle };
+      return { record: { agent, pane, session, conversationTitle: details.conversationTitle, claudeId, started: process }, details };
     }));
 
-    previous = new Map(found.map(({ agent }) => [agent.id, agent]));
+    previous = new Map(found.map(({ record, details }) => [record.agent.id, details]));
+    const ids = new Set(previous.keys());
+    conversations.forgetExcept(ids);
+    replies.forgetExcept(ids);
     // Within each group the original process start order is preserved.
-    return found.sort((a, b) => Number(b.agent.status === 'needs') - Number(a.agent.status === 'needs'));
+    return found.map(({ record }) => record)
+      .sort((a, b) => Number(b.agent.status === 'needs') - Number(a.agent.status === 'needs'));
   };
 }

@@ -36,6 +36,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .mark.working { background: var(--accent); animation: breathe 1.8s ease-in-out infinite; }
 .mark.idle { border: 1.5px solid var(--muted); }
 .mark.needs { background: var(--ask); }
+.mark.done { width: 10px; height: 6px; margin: 5px 0 0 -1px; border: solid var(--accent); border-width: 0 0 2px 2px; border-radius: 0; transform: rotate(-45deg); }
 @keyframes breathe { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .mark { animation: none !important; } }
 
@@ -122,6 +123,9 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .row.off .name { color: var(--muted); font-weight: 400; }
 .row.off .mark { visibility: hidden; }
 .act { margin-left: auto; flex: none; min-height: 30px; padding: 0 12px; border: 1px solid var(--hairline); border-radius: 8px; font-size: 13px; }
+.acts { margin-left: auto; flex: none; display: flex; gap: 8px; }
+.acts .act { margin: 0; }
+.act.read { display: flex; align-items: center; gap: 6px; }
 .act:hover { background: var(--select); }
 .act:disabled { color: var(--muted); cursor: default; }
 .head p { overflow: hidden; text-overflow: ellipsis; }
@@ -140,6 +144,8 @@ dialog .choices { justify-content: flex-end; }
 .note .action-error:empty { margin: 0; }
 @media (max-width: 719px) {
   .act { min-height: 40px; margin-right: 0; }
+  .act.read { width: 44px; justify-content: center; padding: 0; }
+  .act.read span { display: none; }
   .choices .act, .choices .go { min-height: 46px; width: auto; flex: 1; }
   .header-error:not(:empty) { padding-inline: 14px; }
 }

@@ -7,6 +7,9 @@ import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { tools, type FolderGroup, type StartSession, type StartedSession } from '../shared/messages.ts';
 import { isViewingSession, runTmux } from './agents.ts';
+import { resumeFlags, validConversationId } from './conversations.ts';
+
+export { resumeFlags, validConversationId } from './conversations.ts';
 
 // Leave room for a Linux path and its JSON escaping, without buffering an arbitrary request.
 const maxBody = 32 * 1024;
@@ -110,12 +113,6 @@ export async function readRenameRequest(request: IncomingMessage) {
 
 export function duplicateSessionName(name: string) {
   return new SessionError(`Another session is already called ${name}.`, 409);
-}
-
-export const resumeFlags = { claude: '--resume', codex: 'resume', grok: '--resume', agy: '--conversation', opencode: '-s' };
-
-export function validConversationId(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-z\d_][a-z\d_-]*$/i.test(value);
 }
 
 function tmuxArgument(value: string) {

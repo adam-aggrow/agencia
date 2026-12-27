@@ -148,3 +148,29 @@ exit 1
   assert.deepEqual(await read(), []);
   assert.equal(await readFile(checks, 'utf8'), 'check\ncheck\ncheck\n');
 });
+
+test('a saved mark restores the age of a pane prompt with no timestamp', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'agencia-prompt-mark-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const boot = join(home, 'sys/kernel/random/boot_id');
+  await mkdir(join(boot, '..'), { recursive: true });
+  await writeFile(boot, 'test-boot\n');
+  const id = '31-123';
+  const record: AgentRecord = {
+    agent: { id, tool: 'Codex', name: 'Session', detail: 'Task', status: 'needs', midTask: true,
+      group: 'sessions', live: true },
+    pane: { pane: '%1', window: '@1', session: '$1' },
+    session: { tool: 'codex', name: 'Session', folder: home, title: 'Task' },
+  };
+  const start = async () => assert.fail('Did not request a start');
+  const store = () => createUnloadedSessions(() => record, start, { home, proc: home });
+  const initial = store();
+  const { running: [{ agent }] } = await initial.list([record]);
+  assert.equal(typeof agent.statusSince, 'number');
+  await initial.markRead(record, agent);
+  const restarted = store();
+  const { running: [restored] } = await restarted.list([record]);
+  assert.equal(restored.agent.status, 'idle');
+  assert.equal(restored.agent.statusSince, agent.statusSince);
+  assert.equal(restored.agent.midTask, true);
+});

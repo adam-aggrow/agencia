@@ -21,6 +21,7 @@ interface SavedSession extends Session {
   savedAt: number;
   conversation?: string;
   boot?: string;
+  read?: number;
 }
 
 const exec = promisify(execFile);
@@ -39,13 +40,14 @@ const exitHistory = '-12';
 
 function isSavedSession(entry: unknown): entry is SavedSession {
   if (!entry || typeof entry !== 'object') return false;
-  const { id, tool, folder, name, title, savedAt, conversation, boot } = entry as Partial<SavedSession>;
+  const { id, tool, folder, name, title, savedAt, conversation, boot, read } = entry as Partial<SavedSession>;
   return typeof id === 'string' && /^\d+-\d+$/.test(id) &&
     typeof tool === 'string' && Object.hasOwn(tools, tool) &&
     typeof folder === 'string' && !folder.includes('\0') && isAbsolute(folder) &&
     typeof name === 'string' && name.length > 0 && !name.includes('\0') &&
     typeof title === 'string' && Number.isFinite(savedAt) &&
     (conversation === undefined || validConversationId(conversation)) &&
+    (read === undefined || Number.isFinite(read)) &&
     (boot === undefined || (typeof boot === 'string' && boot.length > 0));
 }
 
@@ -62,10 +64,21 @@ export function printedConversation(tool: 'codex' | 'opencode', screen: string, 
   if (validConversationId(id)) return id;
 }
 
+function canMarkRead(agent: Agent) {
+  return agent.status === 'needs' || agent.status === 'done';
+}
+
+function currentRead(agent: Agent | undefined, read: number | undefined) {
+  if (agent?.status === 'working' || (read !== undefined && agent && canMarkRead(agent) &&
+    agent.statusSince !== undefined && agent.statusSince > read)) return;
+  return read;
+}
+
 export function createUnloadedSessions(
   findAgent: (id: string) => AgentRecord | undefined,
   startSession: ReturnType<typeof createSessionStarter>,
   { home = homedir(), proc = '/proc', env = process.env } = {},
+  conversations = createConversationFinder(home, proc),
 ) {
   const file = join(home, '.local', 'share', 'agencia', 'unloaded.json');
   const environment = { ...env };
@@ -74,7 +87,8 @@ export function createUnloadedSessions(
   const command = (...args: string[]) => runTmux(args, environment);
   const bootId = readFile(join(proc, 'sys/kernel/random/boot_id'), 'utf8')
     .then(boot => boot.trim() || undefined, () => undefined);
-  const conversations = createConversationFinder(home, proc);
+  const temporaryReads = new Map<string, number>();
+  const observedPrompts = new Map<string, number>();
   // An action others should wait for has a promise. The rest refuse a second action.
   const busy = new Map<string, Promise<unknown> | undefined>();
   const unloading = new Map<string, AgentRecord>();
@@ -147,7 +161,8 @@ export function createUnloadedSessions(
   function replaceSaved(id: string, entry?: SavedSession) {
     return changeSaved(entries => {
       const remaining = entries.filter(item => item.id !== id);
-      if (entry) remaining.push(entry);
+      const read = entries.find(item => item.id === id)?.read;
+      if (entry) remaining.push({ ...entry, read });
       return remaining;
     });
   }
@@ -160,7 +175,6 @@ export function createUnloadedSessions(
     return changeSaved(async entries => {
       const boot = await bootId;
       if (!boot) return;
-      conversations.forgetExcept(present);
       const next = new Map(entries.map(entry => [entry.id, entry]));
       let changed = false;
       for (const record of candidates) {
@@ -172,9 +186,10 @@ export function createUnloadedSessions(
           (!before && !await sameProcess(id, session.tool).catch(() => false))) continue;
         const conversation = await conversations.find(record);
         if (!idle(record)) continue;
+        const read = currentRead(record.agent, before?.read);
         changed ||= !before || before.name !== session.name || before.folder !== session.folder ||
-          before.conversation !== conversation;
-        next.set(id, { ...session, id, conversation, boot, savedAt: before?.savedAt ?? Date.now() });
+          before.conversation !== conversation || before.read !== read;
+        next.set(id, { ...session, id, conversation, boot, read, savedAt: before?.savedAt ?? Date.now() });
       }
       const ended = await Promise.all(entries.filter(entry =>
         entry.boot === boot && !present.has(entry.id) && !busy.has(entry.id),
@@ -206,6 +221,25 @@ export function createUnloadedSessions(
     } finally {
       for (const key of keys) busy.delete(key);
     }
+  }
+
+  async function markRead(record: AgentRecord, shown: Agent) {
+    if (!canMarkRead(shown) || shown.statusSince === undefined) return;
+    const { id, statusSince: read } = shown;
+    const boot = await bootId;
+    if (!record.pane || !record.session || !boot) {
+      temporaryReads.set(id, read);
+      return;
+    }
+    await whileIdle(id, () => changeSaved(async entries => {
+      const before = entries.find(entry => entry.id === id);
+      const current = findAgent(id);
+      if (!current?.session || before?.read === read || (before && before.boot !== boot) ||
+        currentRead(current.agent, read) === undefined) return;
+      const entry = { ...current.session, id, boot, read, savedAt: before?.savedAt ?? Date.now(),
+        conversation: before?.conversation ?? await conversations.find(current) };
+      return [...entries.filter(entry => entry.id !== id), entry];
+    }), true);
   }
 
   function renameSession(id: string, name: string, refresh: () => Promise<void>) {
@@ -344,8 +378,9 @@ export function createUnloadedSessions(
 
   async function actOnSaved(id: string, action: 'reload' | 'remove') {
     return whileIdle(id, async () => {
+      const runningBoot = await bootId;
       const record = (await checkedSaved()).find(entry => entry.id === id);
-      if (!record || !isUnloaded(record, await bootId) || findAgent(id)) {
+      if (!record || !isUnloaded(record, runningBoot) || findAgent(id)) {
         throw new SessionError('That session is no longer unloaded.', 404);
       }
       let started: StartedSession | undefined;
@@ -355,7 +390,18 @@ export function createUnloadedSessions(
         started = previous && findAgent(previous.id) ? previous : await startSession(record);
         reopened.set(id, started);
       }
-      await replaceSaved(id);
+      await changeSaved(entries => {
+        const remaining = entries.filter(entry => entry.id !== id);
+        const next = started && findAgent(started.id);
+        if (next?.session && record.read !== undefined) {
+          const before = remaining.find(entry => entry.id === next.agent.id);
+          const read = currentRead(next.agent, record.read);
+          if (before) before.read ??= read;
+          else if (runningBoot) remaining.push({ ...next.session, id: next.agent.id, boot: runningBoot,
+            savedAt: Date.now(), conversation: record.conversation, read });
+        }
+        return remaining;
+      });
       reopened.delete(id);
       return started;
     });
@@ -365,7 +411,29 @@ export function createUnloadedSessions(
     const saved = await readSaved() ?? [];
     const boot = await bootId;
     const present = new Set(records.map(({ agent }) => agent.id));
-    const running = [...records, ...Array.from(unloading.values()).filter(({ agent }) => !present.has(agent.id))];
+    const shown = [...records, ...Array.from(unloading.values()).filter(({ agent }) => !present.has(agent.id))];
+    const savedReads = new Map(saved.filter(entry => entry.read !== undefined).map(entry => [entry.id, entry.read]));
+    const running = shown.map(record => {
+      let { agent } = record;
+      const { id } = agent;
+      const read = currentRead(agent, temporaryReads.get(id) ?? savedReads.get(id));
+      if (read === undefined) temporaryReads.delete(id);
+      if (agent.status === 'needs' && agent.midTask && agent.statusSince === undefined) {
+        // A pane can report an open prompt without a time. Restore its age from a saved mark on restart.
+        const statusSince = read ?? observedPrompts.get(id) ?? Date.now();
+        observedPrompts.set(id, statusSince);
+        agent = { ...agent, statusSince };
+      } else {
+        observedPrompts.delete(id);
+      }
+      if (read !== undefined && read === agent.statusSince && canMarkRead(agent)) {
+        agent = { ...agent, status: 'idle' };
+      }
+      return agent === record.agent ? record : { ...record, agent };
+    });
+    for (const cache of [temporaryReads, observedPrompts]) {
+      for (const id of cache.keys()) if (!present.has(id)) cache.delete(id);
+    }
     const unloaded: Agent[] = saved.filter(entry => isUnloaded(entry, boot) && !present.has(entry.id) && !unloading.has(entry.id))
       .reverse().sort((a, b) => b.savedAt - a.savedAt).map(entry => ({
         id: entry.id, tool: tools[entry.tool], ...displayedSession(entry.name, entry.title, basename(entry.folder) || '/'),
@@ -374,5 +442,5 @@ export function createUnloadedSessions(
     return { running, unloaded };
   }
 
-  return { list, remember, unload, actOnSaved, renameSession };
+  return { list, remember, unload, actOnSaved, renameSession, markRead };
 }

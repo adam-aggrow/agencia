@@ -8,7 +8,7 @@ import { tmuxFixture, until } from './tmux-fixture.ts';
 const wrapper = fileURLToPath(new URL('../shell/agents-in-tmux.bash', import.meta.url));
 
 test('the shell wrapper routes chats into tmux and preserves arguments', async t => {
-  const { env, bin, root, command, client } = await tmuxFixture(t);
+  const { env, bin, root, command, client, verifyAgents } = await tmuxFixture(t);
   for (const agent of ['claude', 'codex', 'grok', 'agy', 'opencode']) {
     await writeFile(join(bin, agent), `#!/bin/bash
 printf '%s\\0' "${'${0##*/}'}" "${'${TMUX:+tmux}'}" "$PWD" "$@" >> "$AGENCIA_TEST_LOG"
@@ -16,6 +16,7 @@ case "$1" in --resume) [[ ${'${2-}'} != error ]] || exit 7 ;; esac
 `, { mode: 0o700 });
   }
 
+  await verifyAgents('claude', 'codex', 'grok', 'agy', 'opencode');
   const shell = (source: string, ...args: string[]) =>
     client('bash', ['--noprofile', '--norc', '-c', source, 'test-shell', wrapper, ...args]);
   const chat = 'source "$1"; shift; "$@"';

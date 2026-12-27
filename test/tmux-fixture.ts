@@ -26,7 +26,8 @@ export async function tmuxFixture(t: TestContext, { cold = false } = {}) {
   const bin = join(root, 'bin');
   await mkdir(bin);
   const env = {
-    HOME: root, TMUX_TMPDIR: root, XDG_CONFIG_HOME: root, TMPDIR: root,
+    HOME: root, TMUX_TMPDIR: root, TMPDIR: root,
+    XDG_CONFIG_HOME: root, XDG_DATA_HOME: root, XDG_STATE_HOME: root, XDG_CACHE_HOME: root,
     PATH: `${bin}:/usr/bin:/bin`, SHELL: '/bin/bash', TERM: 'xterm-256color',
     AGENCIA_TEST_LOG: join(root, 'agent.log'),
   };
@@ -37,11 +38,13 @@ export async function tmuxFixture(t: TestContext, { cold = false } = {}) {
 
   t.after(async () => {
     for (const [client, exited] of clients) {
-      client.kill();
+      process.kill(client.pid, 'SIGHUP');
       await exited;
     }
     if (server) {
-      server.kill();
+      if (server.pid !== undefined && server.exitCode === null && server.signalCode === null) {
+        process.kill(server.pid, 'SIGTERM');
+      }
       await serverExit;
     } else {
       // This socket belongs to the fixture, even when new-session created the server itself.
@@ -78,6 +81,10 @@ export async function tmuxFixture(t: TestContext, { cold = false } = {}) {
 
   return {
     root, bin, env, command, track,
+    async verifyAgents(...names: string[]) {
+      const { stdout } = await exec('/bin/bash', ['--noprofile', '--norc', '-c', 'type -P "$@"', 'test', ...names], { env });
+      assert.deepEqual(stdout.trim().split('\n'), names.map(name => join(bin, name)));
+    },
     client: (command: string, args: string[]) => track(spawnPty(command, args, {
       env, cwd: root, name: env.TERM, cols: 160, rows: 45,
     })),

@@ -26,7 +26,7 @@
     <section class="main" id="main" aria-label="Agent terminal">
       <header class="head" id="head" hidden>
         <button class="back" id="back" aria-label="All agents"></button>
-        <h1 class="title" id="title">
+        <h1 class="title" id="title" tabindex="-1">
           <span id="plain-title"></span>
           <button class="rename" id="rename" type="button" title="Rename" hidden>
             <span></span>
@@ -34,7 +34,13 @@
           </button>
         </h1>
         <p id="where"></p>
-        <button class="act" id="unload" hidden>Unload</button>
+        <div class="acts">
+          <button class="act read" id="read" aria-label="Mark as read" title="Mark as read" hidden>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>
+            <span>Mark as read</span>
+          </button>
+          <button class="act" id="unload" hidden>Unload</button>
+        </div>
       </header>
       <p class="action-error header-error" id="rename-error" role="alert"></p>
       <p class="action-error header-error" id="unload-error" role="alert"></p>

@@ -28,7 +28,7 @@ const rowTemplate = element<HTMLTemplateElement>('row');
 // Use the same phone breakpoint as the mockup and stylesheet.
 const phone = matchMedia('(max-width: 719px)');
 const rows = new Map<string, HTMLLIElement>();
-const statusLabels = { needs: 'Needs you', working: 'Working', idle: 'Idle', running: 'Running', unloaded: 'Unloaded' };
+const statusLabels = { needs: 'Needs you', working: 'Working', done: 'Done', idle: 'Idle', running: 'Running', unloaded: 'Unloaded' };
 let agents: Agent[] = [];
 let loaded = false;
 let selected: string | undefined;
@@ -37,11 +37,12 @@ let terminal: ReturnType<typeof makeTerminal> | undefined;
 let listSocket: WebSocket | undefined;
 let listRetry: number | undefined;
 let readyAgent: { from: string; id: string } | undefined;
-const showSessionName = makeRenameSession(() => {
+function focusTerminal() {
   if (phone.matches || frame.hidden || !terminal) return false;
   terminal.focus();
   return true;
-});
+}
+const showSessionName = makeRenameSession(focusTerminal);
 const openNewSession = makeNewSession(phone, id => {
   if (location.hash !== '#new') return;
   readyAgent = { from: 'new', id };
@@ -65,6 +66,11 @@ const savedSessions = makeSavedSessions(
       else if (other) focusList(other.id);
       else add.focus();
     };
+  },
+  () => {
+    if (focusTerminal()) return;
+    const rename = element<HTMLButtonElement>('rename');
+    (rename.hidden || rename.disabled ? element('title') : rename).focus();
   },
 );
 
@@ -125,7 +131,7 @@ function select(id: string | undefined) {
         : 'It had no conversation yet, so reloading starts a new one.');
     } else if (current) {
       text(noteTitle, 'No live view for this one');
-      const state = { needs: 'waiting for you', working: 'working', idle: 'idle', running: 'running' }[current.status];
+      const state = { needs: 'waiting for you', working: 'working', done: 'done', idle: 'idle', running: 'running' }[current.status];
       text(noteDetail, `It’s running in a terminal tab outside tmux, so Agencia can see that it’s ${state} but can’t show its screen.`);
     } else if (id) {
       text(noteTitle, 'This agent has ended.');

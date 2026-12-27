@@ -102,3 +102,43 @@ test('an unavailable or invalid Tailscale address leaves loopback as the only li
     }
   }
 });
+
+test('an agent outside tmux is markable and its mark ends when Agencia restarts', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'agencia-read-outside-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const host = 'localhost:8767';
+  const headers = { Host: host, Origin: `http://${host}` };
+  const agent = {
+    id: '42-100', tool: 'Claude Code', name: 'Outside', detail: 'test', status: 'done',
+    statusSince: 1234, midTask: false, live: false, group: 'other',
+  } as const;
+
+  async function run(name: string) {
+    const path = join(home, name + '.sock');
+    const service = await startAgencia({
+      scan: async () => [{ agent }], getTailnet: async () => undefined,
+      sessions: { home, proc: home }, assets: new Map(), bind: async server => {
+        server.listen(path);
+        await once(server, 'listening');
+      },
+    });
+    t.after(() => service.close());
+    const client = new WebSocket(`ws+unix://${path}:/agents`, { headers });
+    const [data] = await once(client, 'message');
+    return { path, client, close: service.close, initial: JSON.parse(data.toString()) };
+  }
+
+  const { path, client, close, initial } = await run('first');
+  assert.deepEqual(initial, { agents: [agent], needsCount: 0 });
+  const updated = once(client, 'message', { signal: AbortSignal.timeout(3_000) });
+  const post = request({ socketPath: path, path: '/sessions/42-100/read', method: 'POST', headers });
+  const responding = once(post, 'response');
+  post.end();
+  const [response] = await responding;
+  response.resume();
+  assert.equal(response.statusCode, 204);
+  const [data] = await updated;
+  assert.deepEqual(JSON.parse(data.toString()), { agents: [{ ...agent, status: 'idle' }], needsCount: 0 });
+  close();
+  assert.deepEqual((await run('second')).initial, initial);
+});

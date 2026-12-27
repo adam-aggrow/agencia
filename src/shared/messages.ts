@@ -1,4 +1,4 @@
-export type RunningStatus = 'needs' | 'working' | 'idle' | 'running';
+export type RunningStatus = 'needs' | 'done' | 'working' | 'idle' | 'running';
 export type AgentStatus = RunningStatus | 'unloaded';
 
 export const tools = {
@@ -20,6 +20,7 @@ export interface Agent {
   detail: string;
   status: AgentStatus;
   statusSince?: number;
+  midTask?: boolean;
   live: boolean;
   group: 'sessions' | 'other';
   hasConversation?: boolean;

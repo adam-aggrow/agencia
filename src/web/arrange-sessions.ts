@@ -36,6 +36,18 @@ export function placeRow(group: HTMLElement, row: HTMLElement, before: Element |
   }
 }
 
+// Compare the leading edge, not the middle. The dragged row stops at the ends of the list, where its
+// middle only draws level with an equally tall row's, so it could never pass the first one.
+export function rowBelow(row: Element, others: Iterable<Element>, top: number, bottom: number) {
+  for (const item of others) {
+    if (item === row) continue;
+    const bounds = item.getBoundingClientRect();
+    const above = item.compareDocumentPosition(row) & 4; // DOCUMENT_POSITION_FOLLOWING: the row comes after this one.
+    if ((above ? top : bottom) < (bounds.top + bounds.bottom) / 2) return item;
+  }
+  return null;
+}
+
 function neighbours(row: HTMLElement, hold: HTMLElement): MoveSession {
   return {
     section: row.parentElement === hold ? 'hold' : 'sessions',
@@ -109,11 +121,7 @@ export function makeSessionArrangement(
     const center = top + height / 2;
     const line = divider.getBoundingClientRect();
     const destination = center < (line.top + line.bottom) / 2 ? sections.sessions : sections.hold;
-    const before = Array.from(destination.children).find(item => {
-      if (item === row) return false;
-      const bounds = item.getBoundingClientRect();
-      return center < (bounds.top + bounds.bottom) / 2;
-    }) ?? null;
+    const before = rowBelow(row, destination.children, top, top + height);
     if (row.parentElement !== destination || row.nextElementSibling !== before) {
       const shifted = reducedMotion.matches ? [] : [...sections.sessions.children, ...sections.hold.children]
         .filter(item => item !== row).map(item => {

@@ -192,3 +192,68 @@ test('a session without a saved record does not stop the others from moving', as
   assert.deepEqual(agentList(running, unloaded, placements).agents.map(({ id }) => id), ['22-1', '21-1', '23-1']);
   await assert.rejects(store.moveSession('23-1', { section: 'sessions', previous: null, next: '22-1' }, () => records), { status: 409 });
 });
+
+test('a session dropped while it asks stays there until its next question', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'agencia-stay-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const boot = join(home, 'sys/kernel/random/boot_id');
+  await mkdir(join(boot, '..'), { recursive: true });
+  await writeFile(boot, 'test-boot\n');
+  await mkdir(join(home, '.local/share/agencia'), { recursive: true });
+  const ids = ['21-1', '22-1', '23-1', '24-1'];
+  const [a, b, c, d] = ids;
+  await writeFile(join(home, '.local/share/agencia/unloaded.json'), JSON.stringify(ids.map((id, place) =>
+    ({ id, name: id, folder: home, tool: 'claude', title: 'Title', savedAt: 1, boot: 'test-boot', place }))));
+  const records = ids.map((id, index): AgentRecord => ({
+    agent: { id, tool: 'Claude Code', name: id, detail: 'Title', live: true, status: 'idle', background: false, unloaded: false, group: 'sessions' },
+    pane: { pane: `%${index}`, window: `@${index}`, session: `$${index}` },
+    session: { tool: 'claude', name: id, folder: home, title: 'Title' },
+  }));
+  const open = () => createUnloadedSessions(() => undefined, async () => assert.fail('Did not request a start'), { home, proc: home });
+  let store = open();
+  const set = (id: string, status: Agent['status'], statusSince: number) =>
+    Object.assign(records.find(({ agent }) => agent.id === id)!.agent, { status, statusSince });
+  const move = (id: string, previous: string | null, next: string | null, section: 'sessions' | 'hold' = 'sessions') =>
+    store.moveSession(id, { section, previous, next }, () => records);
+  async function expectOrder(...expected: string[]) {
+    const { running, unloaded, placements } = await store.list(records);
+    assert.deepEqual(agentList(running, unloaded, placements).agents.map(({ id }) => id), expected);
+  }
+
+  set(c, 'needs', 10);
+  set(d, 'needs', 10);
+  await expectOrder(c, d, a, b);
+  await move(c, a, b);
+  await expectOrder(d, a, c, b);
+  await store.remember(records);
+  store = open();
+  await expectOrder(d, a, c, b);
+
+  // Another row's move leaves it alone, and it can be moved again.
+  await move(b, a, c);
+  await expectOrder(d, a, b, c);
+  await move(c, d, a);
+  await expectOrder(d, c, a, b);
+  // Above a session that's at the top because it asks, it's at the top too.
+  await move(c, null, d);
+  await expectOrder(c, d, a, b);
+  set(d, 'idle', 11);
+  await expectOrder(c, a, b, d);
+
+  await move(c, b, d);
+  await expectOrder(a, b, c, d);
+  set(c, 'needs', 20);
+  await expectOrder(c, a, b, d);
+  await move(c, d, null);
+  await expectOrder(a, b, d, c);
+  set(c, 'working', 21);
+  await store.remember(records);
+  await expectOrder(a, b, d, c);
+  set(c, 'needs', 22);
+  await expectOrder(c, a, b, d);
+
+  await move(c, null, null, 'hold');
+  await expectOrder(a, b, d, c);
+  await move(c, a, b);
+  await expectOrder(a, c, b, d);
+});

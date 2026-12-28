@@ -68,12 +68,21 @@ export function isViewingSession(name: string) {
   return /^agencia-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(name);
 }
 
-function sessionPart(agent: Agent, group = agent.group) {
-  // Sort active sessions from top to bottom: Needs you, other running sessions, unloaded sessions.
-  return group === 'hold' ? 0 : agent.status === 'needs' ? 0 : agent.unloaded ? 2 : 1;
+/** What a drag saves. `stay` is the time of the question a session was asking when it was dropped. */
+interface Placement {
+  place?: number;
+  hold?: true;
+  stay?: number;
 }
+type Placements = ReadonlyMap<string, Placement>;
 
-type Placements = ReadonlyMap<string, { place?: number; hold?: true }>;
+function sessionPart(agent: Agent, stay: number | undefined, group = agent.group) {
+  // Sort active sessions from top to bottom: Needs you, other running sessions, unloaded sessions.
+  // A session dropped somewhere while it asks stays there. Its next question brings it to the top again.
+  if (group === 'hold') return 0;
+  if (agent.status === 'needs' && (stay === undefined || agent.statusSince !== stay)) return 0;
+  return agent.unloaded ? 2 : 1;
+}
 
 function byPlace(a: Agent, b: Agent, placements: Placements) {
   const first = placements.get(a.id)?.place;
@@ -88,8 +97,12 @@ export function movedOrder(agents: Agent[], moved: Agent, move: MoveSession, pla
   const destination = order.filter(agent => agent.group === move.section);
   const next = destination.find(agent => agent.id === move.next);
   const previous = destination.find(agent => agent.id === move.previous);
-  const part = sessionPart(moved, move.section);
-  const anchor = [next, previous].find(agent => agent && sessionPart(agent) === part) ?? next ?? previous;
+  const partOf = (agent: Agent) => sessionPart(agent, placements.get(agent.id)?.stay);
+  // Above a session that's at the top because it asks, a session that asks is still at the top itself.
+  const stay = move.section === 'sessions' && moved.status === 'needs' && !(next && partOf(next) === 0)
+    ? moved.statusSince : undefined;
+  const part = sessionPart(moved, stay, move.section);
+  const anchor = [next, previous].find(agent => agent && partOf(agent) === part) ?? next ?? previous;
   if (anchor) {
     order.splice(order.indexOf(anchor) + Number(anchor === previous && anchor !== next), 0, moved);
   } else if (move.previous === null && move.next === null) {
@@ -98,7 +111,7 @@ export function movedOrder(agents: Agent[], moved: Agent, move: MoveSession, pla
   } else {
     return;
   }
-  return new Map(order.map(({ id }, place) => [id, place]));
+  return { places: new Map(order.map(({ id }, place) => [id, place])), stay };
 }
 
 export function agentList(running: AgentRecord[], unloaded: Agent[], placements: Placements = new Map()): AgentList {
@@ -111,7 +124,8 @@ export function agentList(running: AgentRecord[], unloaded: Agent[], placements:
   });
   function group(name: Agent['group']) {
     return records.filter(({ agent }) => agent.group === name).sort((a, b) => {
-      const priority = sessionPart(a.agent) - sessionPart(b.agent);
+      const [first, second] = [a, b].map(({ agent }) => sessionPart(agent, placements.get(agent.id)?.stay));
+      const priority = first - second;
       const place = name !== 'other' ? byPlace(a.agent, b.agent, placements) : 0;
       return priority || place || (a.started && b.started ? oldestFirst(a.started, b.started) : 0);
     }).map(({ agent }) => agent);

@@ -32,6 +32,7 @@ Rules apply:
 
 - The user's sessions have one order of their own, the same on all their devices. The list shows them in three parts, each in that order: Needs you, then the other running sessions, then the unloaded ones.
 - So a session that needs the user goes to the top by itself, and returns to its own place once it's answered or marked as read. Unloading and reloading keep its place too.
+- **Dragged while it needs the user,** a session stays where it's dropped, still marked Needs you. That lasts for the question it was asking: its next one brings it to the top again. Dropped above another session that's at the top because it needs the user, it stays in that group.
 - **Sessions the user hasn't placed** come after the placed ones in their part, in today's order. Until they move something, nothing changes.
 - **Other agents** can't be moved. They come and go, and keep today's order.
 
@@ -55,7 +56,7 @@ Rules apply:
 - Letting go saves. Escape, or a cancelled touch, puts it back. Dragging never opens a session, and doesn't change which one is open.
 - **The list arrives every second.** Don't reorder rows while one is being dragged, but keep updating their text. If the dragged session ends, stop the drag.
 - After dropping, keep the new order on screen until the server's list arrives, without a flicker. If it fails, go back to the server's order and show the message in the line under the header, or under the list's heading when no session is open.
-- The page doesn't work out where a row belongs. If a session that needs the user is dropped lower down, the server's list puts it back at the top, and it takes its new place once answered.
+- The page doesn't work out where a row belongs. If another session is dropped above ones that need the user, the server's list puts it below them.
 
 ## Tests
 

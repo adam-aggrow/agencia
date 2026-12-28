@@ -839,16 +839,20 @@ test('moves share one durable order across list parts and devices', async t => {
   await Promise.all([status(b, 'waiting'), status(d, 'waiting')]);
   await expectOrder(b, d, a, c, v, u);
   await move(d, c, v);
-  await expectOrder(d, b, a, c, v, u);
+  await expectOrder(b, a, c, d, v, u);
+  assert.equal(first().needsCount, 2);
+  await status(d, 'waiting');
+  await expectOrder(b, d, a, c, v, u);
   await Promise.all([status(b, 'idle'), status(d, 'idle')]);
-  await expectOrder(a, d, b, c, v, u);
+  await expectOrder(a, b, c, d, v, u);
 
   assert.equal((await f.action(v, 'remove')).status, 204);
-  await move(c, v, d);
-  await expectOrder(a, c, d, b, u);
+  await move(c, v, b);
+  await expectOrder(a, c, b, d, u);
   await Promise.all([move(b, null, a), move(d, a, c)]);
   await expectOrder(b, a, d, c, u);
-  assert.deepEqual(await savedOrder(), [b, a, d, c, u].map((id, place) => [id, place]));
+  // The unloaded session keeps its own place among the others, though the list shows it below the running ones.
+  assert.deepEqual(await savedOrder(), [b, a, u, d, c].map((id, place) => [id, place]));
 
   async function drop(id: string, section: MoveSession['section'], previous: string | null, next: string | null) {
     assert.deepEqual(await f.move(id, previous, next, section), { status: 204, body: '' });

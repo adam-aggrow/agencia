@@ -8,10 +8,10 @@
 - **`AGENTS.md`.**
 
 Rules apply:
-- no real agents, no network and none of Adam's tmux sessions in tests;
+- no real agents, no network and none of the user's tmux sessions in tests;
 - no writes outside the repo and temporary folders;
 - never read `secrets/`, `.env` or `.key` files;
-- stop any process you start, by its process number. Never stop or restart anything you didn't start, including Adam's tmux, agents and workbench;
+- stop any process you start, by its process number. Never stop or restart anything you didn't start, including the user's tmux, agents and services;
 - the network is only for installing the packages listed below.
 
 ## Shared pieces
@@ -29,7 +29,7 @@ Rules apply:
 
 ## Why
 
-- Adam wants one page that finds the coding agents running on the machine, lists them in a sidebar, and passes the selected one's raw terminal through.
+- The user wants one page that finds the coding agents running on the machine, lists them in a sidebar, and passes the selected one's raw terminal through.
 - The closest existing tool was turned down as too busy, and for its look and feel.
 
 ## Change
@@ -67,7 +67,7 @@ The server works these out; the page only shows them.
 
 ### 3. The live terminal (server)
 
-For each open terminal, `node-pty` starts a tmux client in its own linked session, so choosing an agent on the page never changes the window on Adam's computer:
+For each open terminal, `node-pty` starts a tmux client in its own linked session, so choosing an agent on the page never changes the window on the user's computer:
 
 `tmux new-session -t <session> -s agencia-<random> \; set-option destroy-unattached on \; set-option status off \; select-window -t <window>`
 
@@ -80,11 +80,11 @@ For each open terminal, `node-pty` starts a tmux client in its own linked sessio
 
 ### 4. Who can connect (server)
 
-- Port 8767: next to workbench's 8765 and 8766, and free on 2026-12-21.
+- Port 8767: fixed, so bookmarks keep working, and free on 2026-12-21.
 - Listen on `127.0.0.1` and on the address from `tailscale ip -4`. Never on all addresses. If Tailscale isn't up, start on `127.0.0.1` and try again every 30 seconds, which covers a slow start after a reboot.
 - Never run `tailscale serve` or `tailscale funnel`.
 - Refuse any request whose `Host` isn't localhost, `127.0.0.1`, the Tailscale address, or this machine's Tailscale name, long or short (from `tailscale status --json`). This stops a website from pointing its own name at this machine.
-- Refuse a WebSocket whose `Origin` doesn't match its `Host`. This stops other websites open in Adam's browser from typing into his agents.
+- Refuse a WebSocket whose `Origin` doesn't match its `Host`. This stops other websites open in the user's browser from typing into their agents.
 
 ### 5. The page
 
@@ -92,7 +92,7 @@ Follow the mockup, with these additions:
 - **Live updates:** the server sends the list whenever it changes. The page redraws only what changed, and keeps the selection and keyboard focus.
 - **First choice:** on a computer, open the first agent in the list. On a phone, show the list.
 - **Address:** the selected agent goes in the address after `#`, so a refresh and the phone's back button work.
-- **Tab title:** "Agencia", or "(2) Agencia" when two agents need Adam.
+- **Tab title:** "Agencia", or "(2) Agencia" when two agents need the user.
 - **Terminal:** `xterm.js` in the mockup's dark colours in both themes, fitted to its space and refitted when that changes. Clicking an agent on a computer puts the cursor in its terminal.
 - **Phone keys:** esc, tab, ctrl, up, down and enter. Ctrl stays pressed for the next key. Tapping one doesn't close the keyboard. Dragging up and down scrolls.
 - **When the connection drops:** keep the last screen, show "Connection lost. Trying again…" above the terminal, and retry every 2 seconds, which is quick without flooding a sleeping phone.
@@ -102,7 +102,7 @@ Follow the mockup, with these additions:
 
 ### 6. The shell change
 
-Don't touch `~/.bashrc`. Claude makes this change after Adam approves this spec: one line at the end of the file,
+Don't touch `~/.bashrc`. Claude makes this change after the user approves this spec: one line at the end of the file,
 
 `[ -f ~/Projects/agencia/shell/agents-in-tmux.bash ] && . ~/Projects/agencia/shell/agents-in-tmux.bash`
 
@@ -130,4 +130,4 @@ Don't touch `~/.bashrc`. Claude makes this change after Adam approves this spec:
   - lines of code and tests;
   - anything in this spec that turned out wrong;
   - any decisions you made.
-- **Claude afterwards:** runs it on this computer, checks it by eye against the mockup (computer and phone width, light and dark), runs the accessibility check, and tries it with a real agent. Adam then opens it on his phone.
+- **Claude afterwards:** runs it on this computer, checks it by eye against the mockup (computer and phone width, light and dark), runs the accessibility check, and tries it with a real agent. The user then opens it on their phone.

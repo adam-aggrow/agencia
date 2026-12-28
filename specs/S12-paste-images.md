@@ -16,7 +16,7 @@ Every rule in `AGENTS.md` applies, above all the isolation rules. Never stop or 
 
 ## Why
 
-- Adam wants to paste images into a session with Ctrl+V or Cmd+V, with Agencia handling any differences between agents.
+- The user wants to paste images into a session with Ctrl+V or Cmd+V, with Agencia handling any differences between agents.
 - The image is on the computer with the browser, and the agent is on the workstation. Measured on 2026-12-27: an image paste reaches the page as a file, but xterm sends the agent an empty paste. Ctrl+V sends the control character `\x16` and no paste happens at all.
 - The agents accept an image dropped on a terminal. A drop arrives as pasted text giving the file's path, so a pasted path covers them all.
 
@@ -37,7 +37,7 @@ Every rule in `AGENTS.md` applies, above all the isolation rules. Never stop or 
 ### 3. Keeping the image (server)
 
 - `POST /sessions/<id>/images` takes the image's bytes as the body, with its type as `Content-Type`. It passes the same host and origin checks as the other requests. The session must be running with a terminal.
-- Store it in `agencia/images` in the user's cache folder (`XDG_CACHE_HOME`, or `~/.cache`), resolving the home folder and environment the way `unloaded.ts` does so tests stay isolated. Only Adam may read the folder and files (0700 and 0600).
+- Store it in `agencia/images` in the user's cache folder (`XDG_CACHE_HOME`, or `~/.cache`), resolving the home folder and environment the way `unloaded.ts` does so tests stay isolated. Only the user may read the folder and files (0700 and 0600).
 - The server makes the file name: random, with the extension from the type. Never use a name from the browser.
 - Write the body to disk as it arrives. Refuse more than 100 MB, so a mistaken paste can't fill the disk, and remove the unfinished file on refusal, failure or a dropped connection.
 - Reply 201 with the text to paste, which is the file's full path. The server decides that text, so a different agent could later need a different one without changing the page.
@@ -46,7 +46,7 @@ Every rule in `AGENTS.md` applies, above all the isolation rules. Never stop or 
 ### 4. Pasting it (page)
 
 - Paste the text with xterm's `paste`, so it's marked as a paste. Don't press Enter.
-- The paste belongs to the session that was open when Adam pasted. If he has moved to another one or the connection dropped before the image was saved, paste nothing anywhere and say the image wasn't pasted.
+- The paste belongs to the session that was open when the user pasted. If they have moved to another one or the connection dropped before the image was saved, paste nothing anywhere and say the image wasn't pasted.
 - Several images are pasted in order, half a second apart, so an agent doesn't read them as one paste. This is the same reason as `pasteInterval` in `unloaded.ts`.
 - While it's uploading, show "Pasting image…". Clear it when done. Show failures in plain words in the same place, announced to screen readers, and clear them at the next paste or when another session opens. Reuse an existing message element where one fits. The terminal mustn't resize because of it.
 

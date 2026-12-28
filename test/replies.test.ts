@@ -54,10 +54,9 @@ test('the last nonblank waiting line decides whether the reply asks', () => {
 
 test('an explicit wait on something else keeps only its cleaned, bounded name', () => {
   for (const [text, expected] of [
-    ['Waiting on Adam', { asks: true }],
-    ['> **Waiting on “ADAM”:** pick one', { asks: true }],
+    ['Waiting on you', { asks: true }],
+    ['> **Waiting on “YOU”:** pick one', { asks: true }],
     ['Waiting on YouTube upload: Is it done?', { asks: false, waitingOn: 'YouTube upload' }],
-    ['Waiting on Adamant build: test results', { asks: false, waitingOn: 'Adamant build' }],
     ['Which one?\nWaiting on build 12:30: running tests?', { asks: false, waitingOn: 'build 12:30' }],
     ['Waiting on build 12:30.', { asks: false, waitingOn: 'build 12:30' }],
     ['> 1. **wAiTiNg On _“build”_:** details\r\n \r\n', { asks: false, waitingOn: 'build' }],

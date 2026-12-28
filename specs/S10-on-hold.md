@@ -22,42 +22,42 @@ Every rule in `AGENTS.md` applies, above all the isolation rules. Never stop or 
 
 ## Why
 
-- Adam wants a status only he can set, for sessions he has set aside. They get their own section under a divider, and dragging a session there sets it.
+- The user wants a status only they can set, for sessions they have set aside. They get their own section under a divider, and dragging a session there sets it.
 - It's called "On hold", because "Paused" sounds as if the agent itself was stopped.
 
 ## Change
 
 ### 1. On hold (server)
 
-- **Only Adam sets or clears it.** Nothing an agent does changes it: not working, asking, finishing or being answered.
+- **Only the user sets or clears it.** Nothing an agent does changes it: not working, asking, finishing or being answered.
 - A session on hold moves to its own group, shows the status On hold, isn't counted in `needsCount`, and doesn't go to the top. The agent isn't touched: it keeps running and can still be opened and typed into.
 - It keeps its real `midTask`, so Unload still asks when it should. Send whether it's unloaded separately from the status, so the page can still offer Reload.
-- Taking it off hold shows its real status at once. If it's waiting for Adam, it goes to the top as usual.
+- Taking it off hold shows its real status at once. If it's waiting for the user, it goes to the top as usual.
 - **Running and unloaded sessions** can both be on hold. Unloading and reloading keep it, as do an Agencia restart and a restart of the machine.
 - **Other agents,** outside tmux, can't be put on hold: 404.
 - Setting what's already set answers 204 and changes nothing. Always answer after sending the new list.
 
 ### 2. Order and moving (server)
 
-- The list is: Adam's sessions as in S8, then On hold, then Other agents.
-- The On hold group uses the same order of his own. Running and unloaded sessions aren't separated there.
+- The list is: the user's sessions as in S8, then On hold, then Other agents.
+- The On hold group uses the same order of the user's own. Running and unloaded sessions aren't separated there.
 - A move says which section it was dropped in, and sets or clears `hold` in the same write as its place, so the two can't disagree.
 - With the button, a session keeps its place in the order.
 
 ### 3. The page
 
-- **The section** has the "Other agents" divider with the words "On hold", between Adam's sessions and Other agents. It's hidden when it's empty.
+- **The section** has the "Other agents" divider with the words "On hold", between the user's sessions and Other agents. It's hidden when it's empty.
 - **While a session is being dragged,** show the section even when it's empty, with room for one row, so there's somewhere to drop. It goes away again if nothing is dropped there.
 - Dragging works in both directions and within the section. Alt+Up and Alt+Down cross the divider too, and the announcement names the section.
 - **Rows** say "On hold", in the muted colour with the outlined mark. An unloaded one says "On hold, unloaded" and is dimmed as today.
-- **The button** sits between Mark as read and Unload, reading "Hold", or "Take off hold". It's there for Adam's sessions, running or unloaded. On the phone it's an icon of two upright bars, 44 pixels wide, pressed when on hold, with the same words as its label.
+- **The button** sits between Mark as read and Unload, reading "Hold", or "Take off hold". It's there for the user's sessions, running or unloaded. On the phone it's an icon of two upright bars, 44 pixels wide, pressed when on hold, with the same words as its label.
 - Mark as read isn't shown while on hold.
 - Pressing Hold keeps the session open. Focus and errors behave as for Mark as read.
 - The name must stay readable on a phone 360 pixels wide with all three buttons showing.
 
 ### 4. Needs you, with work still running
 
-- When an agent needs Adam while a command is still running, Needs you comes first, and its orange dot pulses to show that work continues.
+- When an agent needs the user while a command is still running, Needs you comes first, and its orange dot pulses to show that work continues.
 - **Server:** `background` is true when Claude's own status is `shell`. Don't use `midTask`: that's also true for an open prompt, where nothing need be running.
 - **Page:** with Needs you and `background`, the orange dot pulses exactly as the blue one does for Working. Without `background` it stays still. Like the blue one, it doesn't move with reduced motion set.
 - Movement alone isn't enough: the row's status also has the words "still working in the background" for screen readers, and as its tooltip.
@@ -68,7 +68,7 @@ Every rule in `AGENTS.md` applies, above all the isolation rules. Never stop or 
 
 - **Background work:** a question with a command running, one without, an open prompt, marked as read while running and then finished, and on hold.
 
-- **Holding:** a session that needs Adam, one that's working and one that's unloaded; the count and order; an agent that starts, asks and finishes while on hold stays there; taking it off shows the real status.
+- **Holding:** a session that needs the user, one that's working and one that's unloaded; the count and order; an agent that starts, asks and finishes while on hold stays there; taking it off shows the real status.
 - **Kept:** through later scans, rename, unload, reload, an Agencia restart and a pretend machine restart, together with `read` and `place`.
 - **Moving:** into an empty section, out of it, and within it. Two moves at once.
 - **Who can ask:** a wrong `Host`, a wrong or missing `Origin`, a malformed body, an unknown id and an agent outside tmux change nothing.

@@ -22,7 +22,7 @@ export function replyStatus(text: string): Omit<Reply, 'time'> {
     const separator = target.search(/:(?=[*_~`]*(?: |$))/u);
     const rawName = separator === -1 ? target.replace(/\.(?=[\s*_~`]*$)/u, '') : target.slice(0, separator);
     const name = rawName.replace(/^[\s*_~`"'“”‘’]+|(?<![\s*_~`"'“”‘’])[\s*_~`"'“”‘’]+$/gu, '');
-    if (/^(?:you|adam)(?![\p{L}\p{M}\p{N}\p{Pc}])/iu.test(name)) return { asks: true };
+    if (/^you(?![\p{L}\p{M}\p{N}\p{Pc}])/iu.test(name)) return { asks: true };
     // 80 characters exceed what a row can show and bound the text sent in each snapshot.
     const waitingOn = /^.{1,80}/su.exec(name)?.[0];
     if (waitingOn) return { asks: false, waitingOn };

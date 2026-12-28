@@ -85,7 +85,7 @@ test('discovers each tool by controlling terminal and keeps the outer agent', as
 
 test('Claude status, timestamp and name also work outside tmux', async t => {
   const f = await fixture(t);
-  await f.process(42, 'claude', 1, 8, 'engram');
+  await f.process(42, 'claude', 1, 8, 'notebook');
   const read = async () => (await f.scan())[0].agent;
   for (const [status, expected] of [
     ['waiting', 'needs'], ['busy', 'working'], ['shell', 'working'], ['idle', 'idle'],
@@ -101,12 +101,12 @@ test('Claude status, timestamp and name also work outside tmux', async t => {
 
 test('missing, partial and unrecognised Claude status files give Running', async t => {
   const f = await fixture(t);
-  await f.process(42, 'claude', 1, 8, 'engram');
+  await f.process(42, 'claude', 1, 8, 'notebook');
   const read = async () => (await f.scan())[0].agent;
   assert.equal((await read()).status, 'running');
   await f.claude(42, '{"status":');
   assert.equal((await read()).status, 'running');
-  assert.equal((await read()).name, 'engram');
+  assert.equal((await read()).name, 'notebook');
   await f.claude(42, '{"status":"unknown","statusUpdatedAt":100,"name":"Own name"}');
   const agent = await read();
   assert.equal(agent.status, 'running');
@@ -116,7 +116,7 @@ test('missing, partial and unrecognised Claude status files give Running', async
 
 test('Codex titles, priorities and first observed status age', async t => {
   const f = await fixture(t);
-  await f.process(20, 'grok', 1, 7, 'showcraft');
+  await f.process(20, 'grok', 1, 7, 'lantern');
   await f.process(42, 'codex', 2, 8, 'codex');
   f.panes.push('$2\t@2\t%2\t/dev/pts/2\t0');
   f.titles.set('%2', '⠧ Approve creating probe2.txt | codex');
@@ -132,7 +132,7 @@ test('Codex titles, priorities and first observed status age', async t => {
   assert.deepEqual(pending.map(({ agent }) => agent.status), ['needs', 'running']);
   assert.equal(pending[0].agent.name, 'Approve creating probe2.txt');
   assert.equal(pending[0].conversationTitle, 'Approve creating probe2.txt');
-  assert.equal(pending[1].agent.name, 'showcraft');
+  assert.equal(pending[1].agent.name, 'lantern');
   assert.equal(pending[0].agent.statusSince, 12_000);
 
   f.setTime(15_000);
@@ -203,10 +203,10 @@ test('Antigravity resolves the title before looking at the last non-empty line',
 
 test('a named tmux session gives the title, and an unnamed one keeps the agent title', async t => {
   const f = await fixture(t);
-  await f.process(42, 'claude', 1, 8, 'workbench');
-  await f.process(43, 'claude', 2, 9, 'workbench');
-  await f.process(44, 'grok', 3, 10, 'showcraft');
-  await f.process(45, 'claude', 4, 11, 'engram');
+  await f.process(42, 'claude', 1, 8, 'toolbox');
+  await f.process(43, 'claude', 2, 9, 'toolbox');
+  await f.process(44, 'grok', 3, 10, 'lantern');
+  await f.process(45, 'claude', 4, 11, 'notebook');
   for (const pid of [42, 43, 45]) await f.claude(pid, JSON.stringify({ status: 'idle', name: 'Agent task' }));
   const uuid = 'agencia-ff956a3d-e80a-4915-a23d-c8c5736ce557';
   f.panes.push(`$9\t@1\t%1\t/dev/pts/1\t${uuid}`, `$10\t@4\t%4\t/dev/pts/4\t${uuid}`);
@@ -215,14 +215,14 @@ test('a named tmux session gives the title, and an unnamed one keeps the agent t
     f.panes.push(`$${id}\t@${id}\t%${id}\t/dev/pts/${id}\t${name}`);
   });
   assert.deepEqual((await f.scan()).map(({ agent }) => [agent.name, agent.detail, agent.live]), [
-    ['river-notes', 'Agent task', true], ['Agent task', 'workbench', true],
-    ['agencia-2', 'showcraft', true], ['Agent task', 'engram', false],
+    ['river-notes', 'Agent task', true], ['Agent task', 'toolbox', true],
+    ['agencia-2', 'lantern', true], ['Agent task', 'notebook', false],
   ]);
 });
 
 test('Claude finishes, asks, switches from shell to idle at the same age, and gives prompts priority', async t => {
   const f = await fixture(t);
-  await f.process(42, 'claude', 1, 8, 'engram');
+  await f.process(42, 'claude', 1, 8, 'notebook');
   const projects = join(f.home, '.claude/projects/fake');
   await mkdir(projects, { recursive: true });
   const transcript = join(projects, 'chat.jsonl');

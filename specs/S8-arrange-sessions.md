@@ -7,7 +7,7 @@
 - There's no mockup: the list looks as it does today, except while a row is being moved.
 
 Rules apply:
-- everything under "Project rules" in `AGENTS.md`, above all the isolation rules: no real agents, no network, and none of Adam's tmux sessions, agents, conversations or folders in tests;
+- everything under "Project rules" in `AGENTS.md`, above all the isolation rules: no real agents, no network, and none of the user's tmux sessions, agents, conversations or folders in tests;
 - no writes outside the repo and temporary folders;
 - never read `secrets/`, `.env` or `.key` files, or another process's environment;
 - stop any process you start, by its process number. Never stop or restart anything you didn't start, including `agencia.service`.
@@ -23,21 +23,21 @@ Rules apply:
 
 ## Why
 
-- Adam wants to arrange the sessions by dragging them, with the ones that need him moving to the top by themselves.
+- The user wants to arrange the sessions by dragging them, with the ones that need them moving to the top by themselves.
 - Needs you is already sorted first. S6 made that include questions in ordinary text. This spec keeps it, and gives every session a place of its own to go back to.
 
 ## Change
 
 ### 1. The order (server)
 
-- Adam's sessions have one order of his own, the same on all his devices. The list shows them in three parts, each in that order: Needs you, then the other running sessions, then the unloaded ones.
-- So a session that needs Adam goes to the top by itself, and returns to its own place once it's answered or marked as read. Unloading and reloading keep its place too.
-- **Sessions he hasn't placed** come after the placed ones in their part, in today's order. Until he moves something, nothing changes.
+- The user's sessions have one order of their own, the same on all their devices. The list shows them in three parts, each in that order: Needs you, then the other running sessions, then the unloaded ones.
+- So a session that needs the user goes to the top by itself, and returns to its own place once it's answered or marked as read. Unloading and reloading keep its place too.
+- **Sessions the user hasn't placed** come after the placed ones in their part, in today's order. Until they move something, nothing changes.
 - **Other agents** can't be moved. They come and go, and keep today's order.
 
 ### 2. Moving (server)
 
-- `previous` and `next` are the rows on either side of where it was dropped, among Adam's sessions. Put the session directly beside one of them in his order:
+- `previous` and `next` are the rows on either side of where it was dropped, among the user's sessions. Put the session directly beside one of them in the user's order:
   - use a neighbour in the same part of the list as the moved session, `next` first;
   - if neither is, use `next`, or else `previous`.
 - A move gives every session in the list a `place`, numbered from 0 in the new order.
@@ -55,11 +55,11 @@ Rules apply:
 - Letting go saves. Escape, or a cancelled touch, puts it back. Dragging never opens a session, and doesn't change which one is open.
 - **The list arrives every second.** Don't reorder rows while one is being dragged, but keep updating their text. If the dragged session ends, stop the drag.
 - After dropping, keep the new order on screen until the server's list arrives, without a flicker. If it fails, go back to the server's order and show the message in the line under the header, or under the list's heading when no session is open.
-- The page doesn't work out where a row belongs. If a session that needs Adam is dropped lower down, the server's list puts it back at the top, and it takes its new place once answered.
+- The page doesn't work out where a row belongs. If a session that needs the user is dropped lower down, the server's list puts it back at the top, and it takes its new place once answered.
 
 ## Tests
 
-- **Order:** nothing moved, one moved, a new session after a move, and each part of the list. A session starts needing Adam, goes to the top, is answered and returns to its place.
+- **Order:** nothing moved, one moved, a new session after a move, and each part of the list. A session starts needing the user, goes to the top, is answered and returns to its place.
 - **Moving:** to the start, middle and end; beside a neighbour in another part; a neighbour that has gone; an agent outside tmux; two moves at once.
 - **Kept:** through later scans, a rename, unload and reload, an Agencia restart and a pretend machine restart. `read` and `place` don't lose each other.
 - **Who can ask:** a wrong `Host`, a wrong or missing `Origin`, a malformed or oversized body and an unknown id change nothing.

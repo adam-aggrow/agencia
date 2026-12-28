@@ -7,7 +7,7 @@
 - **`AGENTS.md`**, and all of `src/`.
 
 Rules apply:
-- everything under "Project rules" in `AGENTS.md`, above all the isolation rules: no real agents, no network, and none of Adam's tmux sessions, agents, conversations or folders in tests;
+- everything under "Project rules" in `AGENTS.md`, above all the isolation rules: no real agents, no network, and none of the user's tmux sessions, agents, conversations or folders in tests;
 - no writes outside the repo and temporary folders;
 - never read `secrets/`, `.env` or `.key` files, or another process's environment;
 - stop any process you start, by its process number. Never stop or restart anything you didn't start, including `agencia.service`.
@@ -26,10 +26,10 @@ Rules apply:
 
 ## Why
 
-- The list doesn't tell an agent that needs an answer to continue from one that has finished. Adam also wants to clear a status by hand, by marking it as read.
+- The list doesn't tell an agent that needs an answer to continue from one that has finished. The user also wants to clear a status by hand, by marking it as read.
 - An agent that asks in ordinary text and stops reports the same "idle" as one that finished.
 - **Measured on 2026-12-27:**
-  - Of 4,117 finished Claude replies over three weeks, 2,057 had a question mark in the last paragraph. Nearly all of the sampled ones were asking Adam something.
+  - Of 4,117 finished Claude replies over three weeks, 2,057 had a question mark in the last paragraph. Nearly all of the sampled ones were asking the user something.
   - Claude's transcript ends a finished reply with `stop_reason: "end_turn"`. An interrupted turn leaves `tool_use` or nothing, and an API error `stop_sequence`.
   - Of 5,505 finished Claude turns, the reply started within 83 KB of the end of the file in 99%, and 503 KB at most. Transcripts themselves reach 529 MB.
   - Codex ends a turn in its rollout with an `event_msg` of type `task_complete`, holding `last_agent_message` and `completed_at` in seconds, or `turn_aborted`. `task_started` begins one.
@@ -61,7 +61,7 @@ Rules apply:
 
 - **Needs you:** an open prompt, as today, or the finished reply asks something. This holds for `shell` too.
 - **Done:** it's idle, and the finished reply asks nothing. With `shell`, it stays Working.
-- **Idle:** it's idle with no finished reply: a new session, after `/clear`, or after Adam interrupted it.
+- **Idle:** it's idle with no finished reply: a new session, after `/clear`, or after the user interrupted it.
 - **OpenCode** without a finished reply stays Running, as today. **Grok and Antigravity** don't change.
 - For a finished reply, `statusSince` is the reply's time. Claude's own time changes when a background command ends, which would make an old question look new.
 - **Sorting:** as today, Needs you first in each group. Done keeps its place.
@@ -74,7 +74,7 @@ Rules apply:
 
 ### 5. Mark as read
 
-- **On the server,** so it shows on all of Adam's devices. `POST /sessions/<id>/read` marks what the agent is showing now. It takes no body and answers 204 after sending the new list. An unknown id gets 404. An agent that's neither Needs you nor Done gets 204 and nothing changes.
+- **On the server,** so it shows on all of the user's devices. `POST /sessions/<id>/read` marks what the agent is showing now. It takes no body and answers 204 after sending the new list. An unknown id gets 404. An agent that's neither Needs you nor Done gets 204 and nothing changes.
 - A marked agent shows as Idle, isn't counted in `needsCount` and isn't sorted first. Its age stays.
 - **The mark is the `statusSince` it was shown with.** It ends by itself as soon as the agent has a newer reply or prompt, or starts working.
 - Opening a session never marks it.
@@ -103,4 +103,4 @@ Rules apply:
 - `npm run typecheck` and `npm test` pass.
 - Commit with a message starting "S6:" and ending with Codex's Co-Authored-By line.
 - Don't restart the service or edit the brief. Report lines of code and tests, anything in this spec that turned out wrong, and any decisions you made.
-- **Claude afterwards:** compares the new statuses with Adam's real sessions, read-only, measures the cost of a scan against today's 15.6 ms, tries the page at desktop and phone width in light and dark, and runs the accessibility check. Then switches it on.
+- **Claude afterwards:** compares the new statuses with the user's real sessions, read-only, measures the cost of a scan against today's 15.6 ms, tries the page at desktop and phone width in light and dark, and runs the accessibility check. Then switches it on.

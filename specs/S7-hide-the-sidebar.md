@@ -7,7 +7,7 @@
 - **`AGENTS.md`**, and all of `src/web/`. Build after S6.
 
 Rules apply:
-- everything under "Project rules" in `AGENTS.md`, above all the isolation rules: no real agents, no network, and none of Adam's tmux sessions, agents, conversations or folders in tests;
+- everything under "Project rules" in `AGENTS.md`, above all the isolation rules: no real agents, no network, and none of the user's tmux sessions, agents, conversations or folders in tests;
 - no writes outside the repo and temporary folders;
 - never read `secrets/`, `.env` or `.key` files, or another process's environment;
 - stop any process you start, by its process number. Never stop or restart anything you didn't start, including `agencia.service`.
@@ -20,13 +20,13 @@ Rules apply:
 
 ## Why
 
-- Adam wants to collapse the sidebar.
+- The user wants to collapse the sidebar.
 - A shortcut would take a key away from the terminal, so there isn't one.
 
 ## Change
 
 - **Hide sidebar** is beside + at the top of the sidebar. Pressing it removes the sidebar, and the terminal takes the full width.
-- **Show sidebar** is then at the left of the header. Beside it is the number of agents that need Adam, in the "Needs you" colour, and nothing when it's zero. Its label says it too: "Show sidebar, 2 need you".
+- **Show sidebar** is then at the left of the header. Beside it is the number of agents that need the user, in the "Needs you" colour, and nothing when it's zero. Its label says it too: "Show sidebar, 2 need you".
 - **The button must always be reachable while the sidebar is hidden:** with a session open, on New session, on an ended session, and with no agents at all.
 - Focus moves from one button to the other.
 - **Each browser remembers its own choice.** If storage isn't available, it still works until the page is closed. Apply it before the page first draws, so the sidebar doesn't flash.

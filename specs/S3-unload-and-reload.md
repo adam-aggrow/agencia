@@ -7,11 +7,11 @@
 - **`specs/S2-start-a-session.md`**, `AGENTS.md`, and all of `src/`.
 
 Rules apply:
-- no real agents, no network and none of Adam's tmux sessions, agents or folders in tests;
+- no real agents, no network and none of the user's tmux sessions, agents or folders in tests;
 - unset `TMUX` and `TMUX_PANE` and use a temporary tmux socket for anything you run by hand;
 - no writes outside the repo and temporary folders. Don't create the real stored file;
 - never read `secrets/`, `.env` or `.key` files, or another process's environment;
-- stop any process you start, by its process number. Never stop or restart anything you didn't start, including Adam's tmux, agents, workbench and `agencia.service`.
+- stop any process you start, by its process number. Never stop or restart anything you didn't start, including the user's tmux, agents, services and `agencia.service`.
 
 ## Shared pieces
 
@@ -26,21 +26,21 @@ Rules apply:
 
 ## Why
 
-- Adam wants to unload a session, which stops it, and reload it later where it left off.
-- His own sessions need to be set apart from the subagents they start, which come and go.
+- The user wants to unload a session, which stops it, and reload it later where it left off.
+- The user's own sessions need to be set apart from the subagents they start, which come and go.
 - **Measured on 2026-12-22 with the real agents:** the table in section 2. Claude Code, Codex and Antigravity reopened a conversation with its history. Grok accepted an id for a session with no messages. OpenCode was tried only as far as its printed command.
 
 ## Change
 
 ### 1. The two groups (server)
 
-- **Adam's sessions:** agents in his tmux, and unloaded sessions. **Other agents:** everything else. The server says which group each is in.
-- **Order:** Adam's sessions, those needing him first, then the rest as today, then unloaded ones, newest first. Then the others, those needing him first.
+- **The user's sessions:** agents in their tmux, and unloaded sessions. **Other agents:** everything else. The server says which group each is in.
+- **Order:** the user's sessions, those needing them first, then the rest as today, then unloaded ones, newest first. Then the others, those needing them first.
 - The count in the tab title stays as it is, over both groups.
 
 ### 2. Unload (server)
 
-For an agent in Adam's tmux:
+For an agent in the user's tmux:
 
 1. **Find its conversation and stop it politely.** Never use a harder kill.
 
@@ -72,25 +72,25 @@ For an agent in Adam's tmux:
 - **Without a conversation,** start the agent fresh.
 - **Remove** forgets the record. It never deletes a conversation.
 - One action at a time for each session, so two devices can't reload it twice.
-- **The file:** write to a temporary file beside it and rename, readable only by Adam. If it's missing, the list is empty. If it can't be read or understood, report that in the log, leave the file alone, and refuse to unload, so nothing is overwritten.
+- **The file:** write to a temporary file beside it and rename, readable only by the user. If it's missing, the list is empty. If it can't be read or understood, report that in the log, leave the file alone, and refuse to unload, so nothing is overwritten.
 - **Who may ask:** the same `Host` and `Origin` checks as `POST /sessions`.
 
 ### 4. The page
 
 Follow the mockup:
 - **The divider** says "Other agents". It appears only when there are some, and is not a list item that screen readers count as an agent.
-- **Unload** sits at the right of the header for Adam's running sessions only.
+- **Unload** sits at the right of the header for the user's running sessions only.
 - **Ask first** unless the agent is idle, because its work would stop. For status Running, where Agencia can't tell, say "It may be in the middle of something." The question closes by itself if the session ends or another one is opened.
 - **While unloading** the button says "Unloading…" and can't be pressed again. The page doesn't show "This agent has ended." on the way.
 - **An unloaded session** is dimmed in the list. Its panel says "This session is unloaded", with Reload and Remove from list. If it has no conversation, the text is "It had no conversation yet, so reloading starts a new one."
-- **Reload** says "Reloading…", then opens the running session once it's in the list, replacing the address, as starting one does. If Adam has moved elsewhere, leave them there.
+- **Reload** says "Reloading…", then opens the running session once it's in the list, replacing the address, as starting one does. If the user has moved elsewhere, leave them there.
 - **Remove** opens the next session on a computer, and the list on a phone.
 - **When something fails,** show the message on the page, announced to screen readers. For Unload it goes under the header and goes away on the next try or when another session is opened.
 - Unloading or reloading on one device shows on the others.
 
 ## Tests
 
-- **Groups and order,** including an unloaded session and an outside agent that needs Adam.
+- **Groups and order,** including an unloaded session and an outside agent that needs the user.
 - **Finding the id:** each row of the table with made-up files and output; a Claude session with no messages; a reused process number in Grok's file; an old command in the conversation text above the printed one; a wrapped line; a malformed id.
 - **Unloading,** on the isolated tmux with fake agents: idle; Codex working, with half-typed text, and with its Escape and Ctrl-C arriving in the right order; an agent that ignores the request is left running and not saved; another window in the session survives.
 - **Reloading:** the right command, folder and name; a taken name; a missing folder; a failed start keeps the record; two reloads at once start one agent; an id is never run as shell text.

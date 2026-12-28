@@ -7,11 +7,11 @@
 - **`AGENTS.md`**, and all of `src/`.
 
 Rules apply:
-- no real agents, no network and none of Adam's tmux sessions, agents or folders in tests;
+- no real agents, no network and none of the user's tmux sessions, agents or folders in tests;
 - unset `TMUX` and `TMUX_PANE` and use a temporary tmux socket for anything you run by hand;
 - no writes outside the repo and temporary folders;
 - never read `secrets/`, `.env` or `.key` files, or another process's environment;
-- stop any process you start, by its process number. Never stop or restart anything you didn't start, including Adam's tmux, agents, workbench and `agencia.service`.
+- stop any process you start, by its process number. Never stop or restart anything you didn't start, including the user's tmux, agents, services and `agencia.service`.
 
 ## Shared pieces
 
@@ -26,7 +26,7 @@ Rules apply:
 
 ## Why
 
-- Adam wants to rename sessions from the page.
+- The user wants to rename sessions from the page.
 - **Measured on 2026-12-23 with tmux 3.6:** a linked viewing session stays attached through `rename-session`, and a new session can take the freed name. A taken name is refused with `duplicate session: <name>`. `.` and `:` become `_`. `#{…}` is expanded and a final `;` is dropped unless escaped, as `tmuxArgument` does.
 
 ## Change
@@ -42,7 +42,7 @@ Rules apply:
 
 ### 2. Renaming (server)
 
-- **A running session** in Adam's tmux: rename the real tmux session, addressed by its tmux id, never by name. Let tmux itself refuse a duplicate, so two requests at once can't both win. Report tmux's failures; don't swallow them as `runTmux` does. If the session has gone, 404.
+- **A running session** in the user's tmux: rename the real tmux session, addressed by its tmux id, never by name. Let tmux itself refuse a duplicate, so two requests at once can't both win. Report tmux's failures; don't swallow them as `runTmux` does. If the session has gone, 404.
 - If the session holds several agents, they share its name, so all their rows change.
 - **An unloaded session:** change the name in its record, keeping everything else, including when it was unloaded. Reload then uses the new name.
 - **Other agents** (outside tmux) and unknown ids: 404, and nothing changes.
@@ -53,7 +53,7 @@ Rules apply:
 ### 3. The page
 
 Follow the mockup:
-- For Adam's sessions, running or unloaded, the name at the top is a button with a small pencil, labelled "Rename <name>". For other agents and New session it stays plain text.
+- For the user's sessions, running or unloaded, the name at the top is a button with a small pencil, labelled "Rename <name>". For other agents and New session it stays plain text.
 - Pressing it shows a field with the name selected.
 - **Enter or leaving the field saves. Escape cancels.** If the name is empty or unchanged, just close the field and send nothing. Ignore Enter while an input method is composing a character.
 - While saving, the field can't be edited and a second save can't start.
@@ -63,7 +63,7 @@ Follow the mockup:
 - If the session ends or is unloaded while typing, close the field.
 - After Enter or Escape, focus goes to the terminal on a computer when there is one, otherwise to the name button. Leaving the field by pressing something else doesn't move focus. Keys typed in the field never reach the terminal.
 - Long names are cut with "…" and Unload stays visible, on the phone too.
-- A rename shows on Adam's other devices.
+- A rename shows on the user's other devices.
 
 ## Tests
 

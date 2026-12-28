@@ -15,7 +15,7 @@ Every rule in `AGENTS.md` applies, above all the isolation rules. Never stop or 
 
 ## Why
 
-- Adam wants to highlight text in a session and copy it.
+- The user wants to highlight text in a session and copy it.
 - Agencia turns on tmux's mouse so the wheel scrolls. Measured on 2026-12-27: a plain drag then puts tmux in copy mode and copies to tmux's buffer on the workstation. The page highlights nothing. Making xterm treat the drag as a forced selection highlighted the text, sent the agent nothing, and gave the right text on copy.
 
 ## Change
@@ -26,7 +26,7 @@ Every rule in `AGENTS.md` applies, above all the isolation rules. Never stop or 
 - **Copying:** Cmd+C on a Mac, Ctrl+C elsewhere, Ctrl+Shift+C where the browser allows it, and the browser's own Copy.
 - **Ctrl+C elsewhere than on a Mac:** with a highlight, it copies, clears the highlight and sends nothing. With no highlight, it interrupts the agent as now, so pressing it again after copying interrupts. On a Mac, Ctrl+C always interrupts.
 - **What's copied is what was highlighted** when the button was let go, even if the agent has since drawn something else there. Don't pause the agent's output.
-- The highlight ends when Adam types, clicks elsewhere or opens another session. A forgotten highlight mustn't make a later Ctrl+C copy instead of interrupting once he has typed or clicked.
+- The highlight ends when the user types, clicks elsewhere or opens another session. A forgotten highlight mustn't make a later Ctrl+C copy instead of interrupting once they have typed or clicked.
 - The page is served over plain http, so `navigator.clipboard` doesn't exist. Use the copy event.
 - The highlight must be easy to see on the dark terminal, with the text still readable. Set its colour with the terminal's other colours.
 

@@ -7,11 +7,11 @@
 - **`AGENTS.md`**, and all of `src/`.
 
 Rules apply:
-- no real agents, no network and none of Adam's tmux sessions or folders in tests;
+- no real agents, no network and none of the user's tmux sessions or folders in tests;
 - unset `TMUX` and `TMUX_PANE` and use a temporary tmux socket for anything you run by hand;
 - no writes outside the repo and temporary folders;
 - never read `secrets/`, `.env` or `.key` files;
-- stop any process you start, by its process number. Never stop or restart anything you didn't start, including Adam's tmux, agents, workbench and `agencia.service`.
+- stop any process you start, by its process number. Never stop or restart anything you didn't start, including the user's tmux, agents, services and `agencia.service`.
 
 ## Shared pieces
 
@@ -25,7 +25,7 @@ Rules apply:
 
 ## Why
 
-- Adam wants to start new sessions from the page by choosing a folder and an agent.
+- The user wants to start new sessions from the page by choosing a folder and an agent.
 - **Measured on 2026-12-22:** a tmux server started plainly by a service died when the service stopped. One started through `systemd-run --user --scope` kept running. An interactive bash inside it found all five agents.
 
 ## Change
@@ -66,9 +66,9 @@ Follow the mockup:
 - **+** sits beside the Agencia heading and opens the screen in the main panel. On a phone it fills the screen, and back returns to the list.
 - **Address:** `#new`, so refresh and the phone's back button work. The rest of the list keeps updating.
 - **On opening:** no text, no folder picked, Claude Code picked. On a computer the cursor is in the folder field. On a phone it isn't, so the keyboard doesn't cover the list.
-- **Filtering:** ask the server as Adam types, and ignore answers that arrive out of order. If the picked folder is no longer listed, it's no longer picked.
+- **Filtering:** ask the server as the user types, and ignore answers that arrive out of order. If the picked folder is no longer listed, it's no longer picked.
 - **Start** works once a folder is picked. While waiting it says "Starting…" and can't be pressed again.
-- **When it has started:** open the new agent once it's in the list, never showing "This agent has ended." on the way. Replace `#new` in the history, so back goes to the list on a phone, and to the previous agent on a computer. If Adam has moved to another agent meanwhile, leave them there.
+- **When it has started:** open the new agent once it's in the list, never showing "This agent has ended." on the way. Replace `#new` in the history, so back goes to the list on a phone, and to the previous agent on a computer. If the user has moved to another agent meanwhile, leave them there.
 - **When it fails:** show the message above the Start button, announced to screen readers, and keep the choices.
 - **No agents running:** the text becomes "Press + to start one, or start one in a terminal." in both places it appears.
 

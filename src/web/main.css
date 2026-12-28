@@ -4,7 +4,7 @@
 @import "@fontsource/ibm-plex-mono/latin-400.css";
 @import "@xterm/xterm/css/xterm.css";
 
-/* Colours, type and spacing are workbench's Ledger tokens. */
+/* Colours, type and spacing. */
 :root {
   color-scheme: light dark;
   --bg: light-dark(#F7F7F5, #141517); --surface: light-dark(#FFFFFF, #1C1E21);

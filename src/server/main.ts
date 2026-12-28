@@ -14,7 +14,7 @@ import { createSessionStarter, listFolders, readHoldRequest, readMoveRequest, re
 import { connectTerminal, validSize } from './terminal.ts';
 import { createUnloadedSessions } from './unloaded.ts';
 
-// This port sits beside Workbench's two ports, 8765 and 8766.
+// A fixed port keeps bookmarks working across restarts.
 const port = 8767;
 const loopback = '127.0.0.1';
 // Scan once a second so newly started agents show up promptly.

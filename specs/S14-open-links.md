@@ -15,7 +15,7 @@ Every rule in `AGENTS.md` applies, above all the isolation rules. Never stop or 
 
 ## Why
 
-- Adam wants to click the links agents put in their replies, both plain addresses and links behind a label.
+- The user wants to click the links agents put in their replies, both plain addresses and links behind a label.
 - **Labelled links** are the terminal's own hyperlinks (OSC 8). Measured on 2026-12-27 with tmux 3.6: tmux keeps them, but its default features for `xterm*` leave out `hyperlinks`, so the viewing client never receives the address. Started with `-T hyperlinks`, the client receives it.
 - **Plain addresses** arrive as text, and nothing in the page makes them links.
 

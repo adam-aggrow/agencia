@@ -16,7 +16,7 @@ Every rule in `AGENTS.md` applies, above all the isolation rules. Never stop or 
 
 ## Why
 
-- An agent can be waiting on another session. That needs its own status, clearly different from waiting on Adam.
+- An agent can be waiting on another session. That needs its own status, clearly different from waiting on the user.
 - That session's own status was `idle` and its reply asked nothing, so it showed Done.
 - All agents are now told to end every reply with one of three lines:
   - "Waiting on you: <what you need>"
@@ -28,7 +28,7 @@ Every rule in `AGENTS.md` applies, above all the isolation rules. Never stop or 
 ### 1. Reading the line (server)
 
 - As in S9, only the last line that isn't blank counts, ignoring capitals and Markdown around it.
-- "Waiting on you" means it needs Adam. So does "Waiting on Adam". Match whole words: "Waiting on YouTube upload" is something else.
+- "Waiting on you" means it needs the user. Match whole words: "Waiting on YouTube upload" is something else.
 - "Waiting on <name>: …" is something else. The name is what's between "Waiting on" and the first colon followed by a space or the line's end. Without a colon, it's the rest of the line without its final full stop.
 - Remove Markdown and quotes around the name, and turn control characters into spaces. An empty name doesn't count as this line. Keep at most 80 characters, which is more than a row can show, so a runaway line isn't sent every second.
 - Keep only the name, in memory. Don't store or log it, or what comes after it.
@@ -37,7 +37,7 @@ Every rule in `AGENTS.md` applies, above all the isolation rules. Never stop or 
 
 - An open prompt wins, then Needs you, then a command still running (Working), then `waiting`, then Done.
 - `waiting` isn't counted in `needsCount` and doesn't go to the top. `midTask` is false. `statusSince` is the reply's time.
-- **The name shown:** agents know each other by the agent's own title, but Adam's list shows tmux names. If the name equals exactly one other running agent's title or session name, ignoring capitals, send the name his list shows. Otherwise send it as written.
+- **The name shown:** agents know each other by the agent's own title, but the user's list shows tmux names. If the name equals exactly one other running agent's title or session name, ignoring capitals, send the name their list shows. Otherwise send it as written.
 - It ends by itself when the agent works again or replies again.
 - Mark as read works on it, as on Done. On hold hides it like any other status.
 
@@ -50,7 +50,7 @@ Every rule in `AGENTS.md` applies, above all the isolation rules. Never stop or 
 
 ## Tests
 
-- **The line:** each of the three; "Waiting on Adam"; "Waiting on YouTube upload"; a name with a colon inside it such as "build 12:30"; no colon; Markdown and quotes; an empty name; a very long one; and the words in the middle of a reply.
+- **The line:** each of the three; "Waiting on YouTube upload"; a name with a colon inside it such as "build 12:30"; no colon; Markdown and quotes; an empty name; a very long one; and the words in the middle of a reply.
 - **The name:** matched by title, by session name, by two agents at once, and not at all.
 - **Status:** the order in section 2, the count, the sorting, marked as read, on hold, and working again.
 - **Unchanged:** every existing test passes.

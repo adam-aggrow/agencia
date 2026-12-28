@@ -14,8 +14,8 @@ Every rule in `AGENTS.md` applies, above all the isolation rules. Never stop or 
 
 ## Why
 
-- Agents can say at the end of every reply whether they're waiting on Adam. Open prompts, such as a permission question, still have to be noticed as well.
-- All five agents are now told: End every reply to Adam with a line of its own: "Waiting on you: <what you need>" if you can't continue without his answer, otherwise "Not waiting on you."
+- Agents can say at the end of every reply whether they're waiting on the user. Open prompts, such as a permission question, still have to be noticed as well.
+- All five agents are now told: End every reply to the user with a line of its own: "Waiting on you: <what you need>" if you can't continue without their answer, otherwise "Not waiting on you."
 
 ## Change
 

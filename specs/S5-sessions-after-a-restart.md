@@ -7,11 +7,11 @@
 - **`AGENTS.md`**, and all of `src/server/` and `test/`.
 
 Rules apply:
-- no real agents, no network and none of Adam's tmux sessions, agents or folders in tests;
+- no real agents, no network and none of the user's tmux sessions, agents or folders in tests;
 - unset `TMUX` and `TMUX_PANE` and use a temporary tmux socket for anything you run by hand;
 - no writes outside the repo and temporary folders. Never touch the real `~/.local/share/agencia/unloaded.json`;
 - never read `secrets/`, `.env` or `.key` files, or another process's environment;
-- stop any process you start, by its process number. Never stop or restart anything you didn't start, including Adam's tmux, agents, workbench and `agencia.service`. Never restart or shut down the machine.
+- stop any process you start, by its process number. Never stop or restart anything you didn't start, including the user's tmux, agents, services and `agencia.service`. Never restart or shut down the machine.
 
 ## Shared pieces
 
@@ -24,7 +24,7 @@ Rules apply:
 
 ## Why
 
-- Adam wants to bring his sessions back after the machine restarts.
+- The user wants to bring their sessions back after the machine restarts.
 - Today only unloaded sessions are saved. A session still running at a reboot leaves the list.
 - **Measured on 2026-12-23 with Codex 0.179.0 and OpenCode 1.18.16,** in scratch folders, OpenCode with a stand-in model:
   - Codex's terminal title is `<conversation name> | <folder>`. `~/.codex/session_index.jsonl` has a line with the `id` and that `thread_name`. Before the first message the title is only the folder. Corrected while checking: the title shortens a name over 48 characters to 45 and `...`, and a folder over 24 to 21 and `...`. In a subfolder of a repository it shows the repository's name.
@@ -37,7 +37,7 @@ Rules apply:
 
 ### 1. Remember running sessions
 
-- After each scan, keep a saved record for every agent in Adam's tmux: the same values as an unloaded one, plus the current boot from `/proc/sys/kernel/random/boot_id`.
+- After each scan, keep a saved record for every agent in the user's tmux: the same values as an unloaded one, plus the current boot from `/proc/sys/kernel/random/boot_id`.
 - **Write the file only when something changed:** a new agent, a new name, folder or conversation, or one that ended. The agent's own title changes often, so a new title alone isn't a reason to write; it's saved with the next write.
 - Don't delay or fail the list because of this. If saving fails, report it once in the log and try again on a later scan.
 - A record from this boot is only a note for later. **It must not count as unloaded anywhere:** not in the list, Reload, Remove, or the check that a name is free.
@@ -52,8 +52,8 @@ Rules apply:
 
 ### 3. After a restart
 
-- A record from an earlier boot is an unloaded session. It's listed, renamed, reloaded and removed exactly like one Adam unloaded.
-- Nothing starts by itself: Adam presses Reload on the ones he wants.
+- A record from an earlier boot is an unloaded session. It's listed, renamed, reloaded and removed exactly like one the user unloaded.
+- Nothing starts by itself: the user presses Reload on the ones they want.
 - An existing record without a boot value is an unloaded session, as today.
 
 ### 4. Codex and OpenCode conversations
@@ -87,4 +87,4 @@ Use a made-up boot id, home and system state; none of the tests restart anything
   - lines of code and tests;
   - anything in this spec that turned out wrong;
   - any decisions you made.
-- **Claude afterwards:** on a separate copy with a made-up boot id, brings back real Claude Code and Codex conversations after a sudden kill, and OpenCode with a stand-in model; checks the cost of a scan before and after; then switches it on. Adam's next real reboot is the final check.
+- **Claude afterwards:** on a separate copy with a made-up boot id, brings back real Claude Code and Codex conversations after a sudden kill, and OpenCode with a stand-in model; checks the cost of a scan before and after; then switches it on. The user's next real reboot is the final check.

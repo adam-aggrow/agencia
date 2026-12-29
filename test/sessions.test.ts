@@ -975,7 +975,8 @@ test('marking a finished reply updates both viewers, survives restart and reload
   assert.equal((await f.action(id, 'read')).status, 204);
   await until(() => watch().needsCount === 0 && otherViewer().needsCount === 0, 'Both viewers should see the mark.');
   assert.deepEqual(watch().agents.map(agent => agent.id), [older, id]);
-  assert.equal(watch().agents[1].status, 'working');
+  assert.equal(watch().agents[1].status, 'idle');
+  assert.equal(watch().agents[1].background, true);
   assert.equal(watch().agents[1].statusSince, first);
   assert.equal(watch().agents[1].midTask, true);
   assert.equal((await f.readSaved()).find(entry => entry.id === id)?.read, first);

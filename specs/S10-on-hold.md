@@ -61,7 +61,8 @@ Every rule in `AGENTS.md` applies, above all the isolation rules. Never stop or 
 - **Server:** `background` is true when Claude's own status is `shell`. Don't use `midTask`: that's also true for an open prompt, where nothing need be running.
 - **Page:** with Needs you and `background`, the orange dot pulses exactly as the blue one does for Working. Without `background` it stays still. Like the blue one, it doesn't move with reduced motion set.
 - Movement alone isn't enough: the row's status also has the words "still working in the background" for screen readers, and as its tooltip.
-- **Marked as read while the command still runs,** it shows Working, not Idle, since that's what it's doing. When the command ends it goes to Idle, and the question stays read.
+- **Waiting on something else, Done and Idle** pulse in the same way while a command is still running.
+- **Marked as read while the command still runs,** it shows Idle, still pulsing. When the command ends the pulse stops, and the question stays read.
 - On hold, nothing pulses.
 
 ## Tests

@@ -35,8 +35,9 @@ Every rule in `AGENTS.md` applies, above all the isolation rules. Never stop or 
 
 ### 2. The status (server)
 
-- An open prompt wins, then Needs you, then a command still running (Working), then `waiting`, then Done.
-- `waiting` isn't counted in `needsCount` and doesn't go to the top. `midTask` is false. `statusSince` is the reply's time.
+- An open prompt wins, then Needs you, then `waiting`, then Done.
+- **A command still running** doesn't overrule the agent's closing line, whichever of the three it is: a web server can run for hours after the agent has finished. Only a reply without the line, and without a question, shows Working while a command runs.
+- `waiting` isn't counted in `needsCount` and doesn't go to the top. `midTask` is true only while a command is still running. `statusSince` is the reply's time.
 - **The name shown:** agents know each other by the agent's own title, but the user's list shows tmux names. If the name equals exactly one other running agent's title or session name, ignoring capitals, send the name their list shows. Otherwise send it as written.
 - It ends by itself when the agent works again or replies again.
 - Mark as read works on it, as on Done. On hold hides it like any other status.
@@ -44,7 +45,7 @@ Every rule in `AGENTS.md` applies, above all the isolation rules. Never stop or 
 ### 3. The page
 
 - The row says "Waiting on <name>" in the muted colour, where the status goes. A long name is cut with "…" like the rest of the line.
-- Its mark is the outlined dot in the accent colour. It doesn't pulse. It must be easy to tell from the orange Needs you and the grey Idle.
+- Its mark is the outlined dot in the accent colour. It pulses only while a command is still running, with the same words for screen readers and tooltip as Needs you (S10). It must be easy to tell from the orange Needs you and the grey Idle.
 - "No live view for this one" says "waiting on <name>".
 - Show the name as text, never as HTML.
 

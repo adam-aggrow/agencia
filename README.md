@@ -165,7 +165,7 @@ ones.
 
 | Status | Meaning |
 | --- | --- |
-| **Needs you** | It asked you something or has a prompt open. In Claude Code, a pulsing dot means a command is still running in the background. |
+| **Needs you** | It asked you something or has a prompt open. |
 | **Working** | It's busy. |
 | **Waiting on …** | It said it's waiting for something other than you. |
 | **Done** | It finished, and you haven't marked it as read. |
@@ -173,6 +173,10 @@ ones.
 | **On hold** | You set it aside. Only you can change that. |
 | **Unloaded** | It's closed and ready to reload. |
 | **Running** | It's open, but Agencia can't tell what it's doing. |
+
+In Claude Code, a pulsing mark on a session that has stopped means a command is still running in the
+background, such as a build or a web server. If the last reply has no closing line and asks nothing,
+the session shows Working until that command ends.
 
 How much Agencia can tell depends on the agent:
 

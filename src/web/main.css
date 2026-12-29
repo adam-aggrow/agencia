@@ -39,7 +39,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .ask { color: var(--ask); font-weight: 600; }
 .mark { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; }
 .mark.working { background: var(--accent); }
-.mark.working, .mark.needs.background { animation: breathe 1.8s ease-in-out infinite; }
+.mark.working, .mark.background { animation: breathe 1.8s ease-in-out infinite; }
 .mark.idle, .mark.hold, .mark.waiting { border: 1.5px solid var(--muted); }
 .mark.waiting { border-color: var(--accent); }
 .mark.needs { background: var(--ask); }

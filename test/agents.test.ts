@@ -254,12 +254,12 @@ test('Claude finishes, asks, switches from shell to idle at the same age, and gi
 
   await appendFile(transcript, reply('Shall I continue?\nNot waiting on you.'));
   assert.deepEqual(await show('idle', 20_000), ['done', since, false, false]);
-  assert.deepEqual(await show('shell', 21_000), ['working', since, true, true]);
+  assert.deepEqual(await show('shell', 21_000), ['done', since, true, true]);
   assert.deepEqual(await show('waiting', 22_000), ['needs', 22_000, true, false]);
 
   await appendFile(transcript, reply('Waiting on build: running tests'));
   assert.deepEqual(await show('waiting', 23_000), ['needs', 23_000, true, false]);
-  assert.deepEqual(await show('shell', 24_000), ['working', since, true, true]);
+  assert.deepEqual(await show('shell', 24_000), ['waiting', since, true, true]);
   assert.deepEqual(await show('idle', 25_000), ['waiting', since, false, false]);
   assert.deepEqual(await show('busy', 26_000), ['working', 26_000, true, false]);
   await appendFile(transcript, reply('Not waiting on you.'));

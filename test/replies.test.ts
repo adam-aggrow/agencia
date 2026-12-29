@@ -54,16 +54,17 @@ test('the last nonblank waiting line decides whether the reply asks', () => {
 
 test('an explicit wait on something else keeps only its cleaned, bounded name', () => {
   for (const [text, expected] of [
-    ['Waiting on you', { asks: true }],
-    ['> **Waiting on “YOU”:** pick one', { asks: true }],
-    ['Waiting on YouTube upload: Is it done?', { asks: false, waitingOn: 'YouTube upload' }],
-    ['Which one?\nWaiting on build 12:30: running tests?', { asks: false, waitingOn: 'build 12:30' }],
-    ['Waiting on build 12:30.', { asks: false, waitingOn: 'build 12:30' }],
-    ['> 1. **wAiTiNg On _“build”_:** details\r\n \r\n', { asks: false, waitingOn: 'build' }],
-    ['Waiting on `build\0\x7fqueue`:', { asks: false, waitingOn: 'build  queue' }],
+    ['Waiting on you', { asks: true, stated: true }],
+    ['> **Waiting on “YOU”:** pick one', { asks: true, stated: true }],
+    ['Which one?\nNot waiting on you.', { asks: false, stated: true }],
+    ['Waiting on YouTube upload: Is it done?', { asks: false, stated: true, waitingOn: 'YouTube upload' }],
+    ['Which one?\nWaiting on build 12:30: running tests?', { asks: false, stated: true, waitingOn: 'build 12:30' }],
+    ['Waiting on build 12:30.', { asks: false, stated: true, waitingOn: 'build 12:30' }],
+    ['> 1. **wAiTiNg On _“build”_:** details\r\n \r\n', { asks: false, stated: true, waitingOn: 'build' }],
+    ['Waiting on `build\0\x7fqueue`:', { asks: false, stated: true, waitingOn: 'build  queue' }],
     ['Waiting on "": Which folder?', { asks: true }],
     ['Waiting on : details', { asks: false }],
-    [`Waiting on ${'x'.repeat(79)}🚀tail: details`, { asks: false, waitingOn: 'x'.repeat(79) + '🚀' }],
+    [`Waiting on ${'x'.repeat(79)}🚀tail: details`, { asks: false, stated: true, waitingOn: 'x'.repeat(79) + '🚀' }],
     ['Waiting on build: finishing\nDone.', { asks: false }],
     ['I am waiting on build: finishing', { asks: false }],
   ] as const) assert.deepEqual(replyStatus(text), expected, text);
@@ -147,7 +148,7 @@ test('Codex only uses the latest turn event and converts the completion time to 
   for (const [entries, expected] of [
     [[question, event('unrelated')], { time, asks: true }],
     [[question, statement], { time, asks: false }],
-    [[question, completed('Waiting on build: finishing')], { time, asks: false, waitingOn: 'build' }],
+    [[question, completed('Waiting on build: finishing')], { time, asks: false, stated: true, waitingOn: 'build' }],
     [[question, event('task_started')], undefined],
     [[question, event('task_started'), event('turn_aborted')], undefined],
     [[question, event('task_complete')], undefined],
@@ -200,7 +201,7 @@ test('OpenCode reads the newest message and notices WAL changes without changing
     await message(finished, { type: 'text', text: 'See https://example.test/?q=1.' });
     assert.deepEqual(await read(), { asks: false, time });
     await message(finished, { type: 'text', text: 'Waiting on compile: finishing' });
-    assert.deepEqual(await read(), { asks: false, time, waitingOn: 'compile' });
+    assert.deepEqual(await read(), { asks: false, stated: true, time, waitingOn: 'compile' });
     await message({ ...finished, error: { name: 'Aborted' } }, { type: 'text', text: 'Done?' });
     assert.equal(await read(), undefined);
     await message({ role: 'user' }, { type: 'text', text: 'Try again.' });

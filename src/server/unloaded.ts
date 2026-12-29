@@ -436,7 +436,7 @@ export function createUnloadedSessions(
         observedPrompts.delete(id);
       }
       if (read !== undefined && read === agent.statusSince && canMarkRead(agent.status)) {
-        agent = { ...agent, status: agent.background ? 'working' : 'idle' };
+        agent = { ...agent, status: 'idle' };
         delete agent.waitingOn;
       }
       return agent === record.agent ? record : { ...record, agent };

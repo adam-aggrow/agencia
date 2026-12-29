@@ -302,9 +302,12 @@ export function createAgentScanner({
         if (reply) {
           agent.statusSince = reply.time;
           if (reply.asks) agent.status = 'needs';
-          else if (!background) {
-            agent.status = reply.waitingOn ? 'waiting' : 'done';
-            if (reply.waitingOn) agent.waitingOn = reply.waitingOn;
+          else if (reply.waitingOn) {
+            agent.status = 'waiting';
+            agent.waitingOn = reply.waitingOn;
+          } else if (reply.stated || !background) {
+            // Take the agent's word over a command still running: a web server can outlast the work by hours.
+            agent.status = 'done';
           }
           agent.midTask = background;
         }

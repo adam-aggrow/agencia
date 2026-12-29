@@ -60,7 +60,7 @@ Rules apply:
 ### 3. The status
 
 - **Needs you:** an open prompt, as today, or the finished reply asks something. This holds for `shell` too.
-- **Done:** it's idle, and the finished reply asks nothing. With `shell`, it stays Working.
+- **Done:** it's idle, and the finished reply asks nothing. With `shell`, it stays Working unless the reply ends with a closing line (S11).
 - **Idle:** it's idle with no finished reply: a new session, after `/clear`, or after the user interrupted it.
 - **OpenCode** without a finished reply stays Running, as today. **Grok and Antigravity** don't change.
 - For a finished reply, `statusSince` is the reply's time. Claude's own time changes when a background command ends, which would make an old question look new.

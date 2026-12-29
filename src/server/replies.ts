@@ -7,6 +7,8 @@ const maxTail = 8 * 1024 * 1024;
 
 interface Reply {
   asks: boolean;
+  /** The agent's own closing line says so, so nothing was guessed from its text. */
+  stated?: true;
   time: number;
   waitingOn?: string;
 }
@@ -15,17 +17,17 @@ export function replyStatus(text: string): Omit<Reply, 'time'> {
   const trimmed = text.trimEnd();
   const lastLine = trimmed.slice(trimmed.lastIndexOf('\n') + 1).trimStart()
     .replace(/^(?:[>*_~`]\s*|(?:[-+]|\d+[.)])\s+)*/u, '');
-  if (/^not waiting on you(?![\p{L}\p{N}])/iu.test(lastLine)) return { asks: false };
+  if (/^not waiting on you(?![\p{L}\p{N}])/iu.test(lastLine)) return { asks: false, stated: true };
   const waiting = /^waiting on(?=\s|:|[*_~`]|$)(.*)$/isu.exec(lastLine);
   if (waiting) {
     const target = waiting[1].replace(/\p{Cc}/gu, ' ').trimEnd();
     const separator = target.search(/:(?=[*_~`]*(?: |$))/u);
     const rawName = separator === -1 ? target.replace(/\.(?=[\s*_~`]*$)/u, '') : target.slice(0, separator);
     const name = rawName.replace(/^[\s*_~`"'“”‘’]+|(?<![\s*_~`"'“”‘’])[\s*_~`"'“”‘’]+$/gu, '');
-    if (/^you(?![\p{L}\p{M}\p{N}\p{Pc}])/iu.test(name)) return { asks: true };
+    if (/^you(?![\p{L}\p{M}\p{N}\p{Pc}])/iu.test(name)) return { asks: true, stated: true };
     // 80 characters exceed what a row can show and bound the text sent in each snapshot.
     const waitingOn = /^.{1,80}/su.exec(name)?.[0];
-    if (waitingOn) return { asks: false, waitingOn };
+    if (waitingOn) return { asks: false, stated: true, waitingOn };
   }
   return { asks: asksInLastParagraph(text) };
 }
